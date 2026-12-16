@@ -1,0 +1,394 @@
+import { vi } from 'vitest';
+import type { MeridianApi } from '../../src/shared/ipc';
+import type {
+  Account,
+  AppSettings,
+  Calendar,
+  ExpandedEventOccurrence,
+  Folder,
+  SanitizedMessage,
+  SenderSummary,
+  ThreadSummary
+} from '../../src/shared/types';
+
+export const SAMPLE_ACCOUNTS: Account[] = [
+  {
+    id: 'acc-work',
+    name: 'Northstar Work',
+    email: 'alex@northstar.io',
+    providerType: 'demo',
+    capabilities: { mail: true, calendar: true },
+    color: '#6366f1',
+    avatarInitials: 'NW',
+    config: {},
+    credentialRef: null,
+    syncEnabled: true,
+    lastSyncedAt: '2026-12-16T09:00:00.000Z',
+    lastError: null,
+    createdAt: '2026-12-16T08:00:00.000Z'
+  },
+  {
+    id: 'acc-personal',
+    name: 'Personal Gmail',
+    email: 'alex.rivera@gmail.com',
+    providerType: 'demo',
+    capabilities: { mail: true, calendar: true },
+    color: '#10b981',
+    avatarInitials: 'AR',
+    config: {},
+    credentialRef: null,
+    syncEnabled: true,
+    lastSyncedAt: '2026-12-16T09:00:00.000Z',
+    lastError: null,
+    createdAt: '2026-12-16T08:00:00.000Z'
+  }
+];
+
+export const SAMPLE_FOLDERS: Folder[] = [
+  { id: 'f-w-in', accountId: 'acc-work', remoteId: 'INBOX', name: 'Inbox', role: 'inbox', unreadCount: 2, totalCount: 3, syncCursor: null },
+  { id: 'f-p-in', accountId: 'acc-personal', remoteId: 'INBOX', name: 'Inbox', role: 'inbox', unreadCount: 1, totalCount: 2, syncCursor: null }
+];
+
+export const SAMPLE_THREADS: ThreadSummary[] = [
+  {
+    threadId: 't-1',
+    accountId: 'acc-work',
+    accountColor: '#6366f1',
+    accountEmail: 'alex@northstar.io',
+    subject: 'Q1 Roadmap Kickoff Invite',
+    snippet: 'Please RSVP for tomorrow at 2 PM.',
+    latestDate: '2026-12-16T09:00:00.000Z',
+    participants: [{ name: 'Elena Vance', email: 'elena@northstar.io' }],
+    messageCount: 1,
+    unreadCount: 1,
+    isStarred: false,
+    isPinned: true,
+    isFocused: true,
+    isArchived: false,
+    isTrashed: false,
+    isDraft: false,
+    snoozedUntil: null,
+    hasAttachments: false,
+    hasInvite: true,
+    latestMessageId: 'm-1'
+  },
+  {
+    threadId: 't-2',
+    accountId: 'acc-personal',
+    accountColor: '#10b981',
+    accountEmail: 'alex.rivera@gmail.com',
+    subject: 'Systems Weekly Newsletter',
+    snippet: 'SQLite WAL and Electron performance.',
+    latestDate: '2026-12-15T14:00:00.000Z',
+    participants: [{ name: 'Systems Weekly', email: 'news@systemsweekly.dev' }],
+    messageCount: 1,
+    unreadCount: 0,
+    isStarred: false,
+    isPinned: false,
+    isFocused: false,
+    isArchived: false,
+    isTrashed: false,
+    isDraft: false,
+    snoozedUntil: null,
+    hasAttachments: false,
+    hasInvite: false,
+    latestMessageId: 'm-2'
+  }
+];
+
+export const SAMPLE_MESSAGES_BY_THREAD: Record<string, SanitizedMessage[]> = {
+  't-1': [
+    {
+      id: 'm-1',
+      accountId: 'acc-work',
+      folderId: 'f-w-in',
+      remoteUid: '101',
+      messageIdHeader: '<m-1@northstar.io>',
+      threadId: 't-1',
+      subject: 'Q1 Roadmap Kickoff Invite',
+      fromName: 'Elena Vance',
+      fromEmail: 'elena@northstar.io',
+      to: [{ name: 'Alex', email: 'alex@northstar.io' }],
+      cc: [],
+      bcc: [],
+      snippet: 'Please RSVP for tomorrow at 2 PM.',
+      bodyText: 'Please RSVP for tomorrow at 2 PM.',
+      bodyHtml: '<p>Please RSVP for tomorrow at 2 PM.</p>',
+      sanitizedHtml: '<p>Please RSVP for tomorrow at 2 PM.</p>',
+      blockedRemoteCount: 1,
+      senderTrusted: false,
+      attachments: [],
+      date: '2026-12-16T09:00:00.000Z',
+      isRead: false,
+      isStarred: false,
+      isPinned: true,
+      isFocused: true,
+      isArchived: false,
+      isTrashed: false,
+      isDraft: false,
+      snoozedUntil: null,
+      hasAttachments: false,
+      icsPayload:
+        'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:road-1@northstar.io\r\nDTSTART:20261217T140000Z\r\nDTEND:20261217T150000Z\r\nSUMMARY:Q1 Roadmap Kickoff\r\nEND:VEVENT\r\nEND:VCALENDAR',
+      icsRsvpStatus: 'needs_action',
+      createdAt: '2026-12-16T09:00:00.000Z'
+    }
+  ],
+  't-2': [
+    {
+      id: 'm-2',
+      accountId: 'acc-personal',
+      folderId: 'f-p-in',
+      remoteUid: '201',
+      messageIdHeader: '<m-2@systemsweekly.dev>',
+      threadId: 't-2',
+      subject: 'Systems Weekly Newsletter',
+      fromName: 'Systems Weekly',
+      fromEmail: 'news@systemsweekly.dev',
+      to: [{ email: 'alex.rivera@gmail.com' }],
+      cc: [],
+      bcc: [],
+      snippet: 'SQLite WAL and Electron performance.',
+      bodyText: 'SQLite WAL and Electron performance.',
+      bodyHtml: '<p>SQLite WAL and Electron performance.</p>',
+      sanitizedHtml: '<p>SQLite WAL and Electron performance.</p>',
+      blockedRemoteCount: 2,
+      senderTrusted: false,
+      attachments: [],
+      date: '2026-12-15T14:00:00.000Z',
+      isRead: true,
+      isStarred: false,
+      isPinned: false,
+      isFocused: false,
+      isArchived: false,
+      isTrashed: false,
+      isDraft: false,
+      snoozedUntil: null,
+      hasAttachments: false,
+      icsPayload: null,
+      icsRsvpStatus: null,
+      createdAt: '2026-12-15T14:00:00.000Z'
+    }
+  ]
+};
+
+export const SAMPLE_CALENDARS: Calendar[] = [
+  { id: 'cal-work', accountId: 'acc-work', remoteId: 'primary', name: 'Northstar Work', color: '#6366f1', isVisible: true, isPrimary: true, readOnly: false, ctag: null },
+  { id: 'cal-personal', accountId: 'acc-personal', remoteId: 'primary', name: 'Personal', color: '#10b981', isVisible: true, isPrimary: true, readOnly: false, ctag: null }
+];
+
+export const SAMPLE_EVENTS: ExpandedEventOccurrence[] = [
+  {
+    occurrenceId: 'ev-1',
+    eventId: 'ev-1',
+    accountId: 'acc-work',
+    calendarId: 'cal-work',
+    calendarColor: '#6366f1',
+    calendarName: 'Northstar Work',
+    accountName: 'Northstar Work',
+    title: 'Architecture Review',
+    description: 'Review sync engine',
+    location: 'Room A',
+    meetingUrl: 'https://zoom.us/j/123',
+    startAt: new Date(new Date().setHours(11, 0, 0, 0)).toISOString(),
+    endAt: new Date(new Date().setHours(12, 0, 0, 0)).toISOString(),
+    isAllDay: false,
+    isRecurring: false,
+    rrule: null,
+    status: 'confirmed',
+    rsvpStatus: 'accepted',
+    attendees: [],
+    reminderMinutes: 15,
+    sourceMessageId: null,
+    conflictCount: 1,
+    conflictingEventIds: ['ev-2']
+  },
+  {
+    occurrenceId: 'ev-2',
+    eventId: 'ev-2',
+    accountId: 'acc-personal',
+    calendarId: 'cal-personal',
+    calendarColor: '#10b981',
+    calendarName: 'Personal',
+    accountName: 'Personal Gmail',
+    title: 'Dentist Visit',
+    description: 'Downtown Dental',
+    location: 'Market St',
+    meetingUrl: null,
+    startAt: new Date(new Date().setHours(11, 30, 0, 0)).toISOString(),
+    endAt: new Date(new Date().setHours(12, 30, 0, 0)).toISOString(),
+    isAllDay: false,
+    isRecurring: false,
+    rrule: null,
+    status: 'confirmed',
+    rsvpStatus: 'accepted',
+    attendees: [],
+    reminderMinutes: 15,
+    sourceMessageId: null,
+    conflictCount: 1,
+    conflictingEventIds: ['ev-1']
+  }
+];
+
+export const DEFAULT_TEST_SETTINGS: AppSettings = {
+  theme: 'dark',
+  density: 'comfortable',
+  syncIntervalMinutes: 5,
+  syncWindowDays: 60,
+  syncMaxMessagesPerFolder: 200,
+  closeToTray: true,
+  blockRemoteImagesByDefault: true,
+  googleClientId: '',
+  googleClientSecretConfigured: false,
+  microsoftClientId: '',
+  microsoftTenant: 'common'
+};
+
+export const SAMPLE_SENDERS: SenderSummary[] = [
+  {
+    email: 'elena@northstar.io',
+    name: 'Elena Vance',
+    messageCount: 4,
+    lastInteractionAt: '2026-12-16T09:00:00.000Z',
+    accountIds: ['acc-work'],
+    isTrusted: false
+  }
+];
+
+export function installMockMeridian(overrides?: Partial<MeridianApi>): MeridianApi {
+  const api: MeridianApi = {
+    listAccounts: vi.fn(async () => SAMPLE_ACCOUNTS),
+    saveAccount: vi.fn(async (input) => ({
+      ...SAMPLE_ACCOUNTS[0],
+      id: input.id ?? 'acc-new',
+      name: input.name,
+      email: input.email,
+      providerType: input.providerType,
+      capabilities: input.capabilities,
+      color: input.color,
+      config: input.config
+    })),
+    deleteAccount: vi.fn(async () => {}),
+    testAccountConnection: vi.fn(async () => ({ ok: true, mailOk: true, calendarOk: true })),
+    startOAuthLogin: vi.fn(async () => SAMPLE_ACCOUNTS[0]),
+    listFolders: vi.fn(async () => SAMPLE_FOLDERS),
+
+    listThreads: vi.fn(async (query) => {
+      let rows = [...SAMPLE_THREADS];
+      if (query.accountIds && query.accountIds.length > 0) {
+        rows = rows.filter((t) => query.accountIds!.includes(t.accountId));
+      }
+      if (query.filterMode === 'focused') rows = rows.filter((t) => t.isFocused);
+      if (query.filterMode === 'other') rows = rows.filter((t) => !t.isFocused);
+      if (query.filterMode === 'unread') rows = rows.filter((t) => t.unreadCount > 0);
+      return rows;
+    }),
+    getThread: vi.fn(async (threadId, opts) => {
+      const msgs = SAMPLE_MESSAGES_BY_THREAD[threadId] ?? [];
+      if (opts?.allowRemoteImages) {
+        return msgs.map((m) => ({ ...m, blockedRemoteCount: 0 }));
+      }
+      return msgs;
+    }),
+    updateThreadFlags: vi.fn(async () => {}),
+    snoozeThread: vi.fn(async () => {}),
+    sendMail: vi.fn(async () => ({ messageId: 'sent-1' })),
+    saveDraft: vi.fn(async () => ({ draftId: 'draft-1' })),
+    deleteDraft: vi.fn(async () => {}),
+    rsvpInvite: vi.fn(async () => ({ eventId: 'ev-rsvp-1' })),
+    loadOlderMessages: vi.fn(async () => ({ added: 0 })),
+    downloadAttachment: vi.fn(async (id) => ({
+      id,
+      messageId: 'm-1',
+      filename: 'file.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 1000,
+      localPath: '/tmp/file.pdf',
+      contentId: null,
+      isDownloaded: true
+    })),
+    pickAttachments: vi.fn(async () => []),
+
+    listCalendars: vi.fn(async () => SAMPLE_CALENDARS),
+    setCalendarVisibility: vi.fn(async () => {}),
+    listEventsInRange: vi.fn(async () => SAMPLE_EVENTS),
+    saveEvent: vi.fn(async (input) => ({
+      id: input.id ?? 'ev-new',
+      accountId: input.accountId,
+      calendarId: input.calendarId,
+      remoteUid: 'uid-new',
+      etag: null,
+      title: input.title,
+      description: input.description ?? '',
+      location: input.location ?? '',
+      meetingUrl: input.meetingUrl ?? null,
+      startAt: input.startAt,
+      endAt: input.endAt,
+      isAllDay: Boolean(input.isAllDay),
+      timezone: 'UTC',
+      rrule: input.rrule ?? null,
+      status: 'confirmed' as const,
+      rsvpStatus: 'accepted' as const,
+      attendees: input.attendees ?? [],
+      reminderMinutes: input.reminderMinutes ?? 15,
+      sourceMessageId: input.sourceMessageId ?? null,
+      updatedAt: new Date().toISOString()
+    })),
+    deleteEvent: vi.fn(async () => {}),
+    importIcs: vi.fn(async () => ({ imported: 1 })),
+    exportIcs: vi.fn(async () => ({ icsText: 'BEGIN:VCALENDAR\r\nEND:VCALENDAR' })),
+
+    unifiedSearch: vi.fn(async () => ({
+      messages: [SAMPLE_THREADS[0]],
+      events: [
+        {
+          id: 'ev-1',
+          accountId: 'acc-work',
+          calendarId: 'cal-work',
+          remoteUid: null,
+          etag: null,
+          title: 'Architecture Review',
+          description: 'Review sync engine',
+          location: 'Room A',
+          meetingUrl: null,
+          startAt: SAMPLE_EVENTS[0].startAt,
+          endAt: SAMPLE_EVENTS[0].endAt,
+          isAllDay: false,
+          timezone: 'UTC',
+          rrule: null,
+          status: 'confirmed' as const,
+          rsvpStatus: 'accepted' as const,
+          attendees: [],
+          reminderMinutes: 15,
+          sourceMessageId: null,
+          updatedAt: '2026-12-16T09:00:00.000Z'
+        }
+      ]
+    })),
+    listSenders: vi.fn(async () => SAMPLE_SENDERS),
+    setSenderTrusted: vi.fn(async () => {}),
+
+    getSettings: vi.fn(async () => DEFAULT_TEST_SETTINGS),
+    updateSettings: vi.fn(async (patch) => ({ ...DEFAULT_TEST_SETTINGS, ...patch })),
+
+    syncNow: vi.fn(async () => {}),
+    resetDemoWorkspace: vi.fn(async () => {}),
+    removeDemoAccounts: vi.fn(async () => {}),
+    openExternalUrl: vi.fn(async () => {}),
+
+    onSyncStatus: vi.fn(() => () => {}),
+    onSyncConflict: vi.fn(() => () => {}),
+    onMailUpdated: vi.fn(() => () => {}),
+    onCalendarUpdated: vi.fn(() => () => {}),
+    onTrayAction: vi.fn(() => () => {}),
+    ...overrides
+  };
+
+  Object.defineProperty(window, 'meridian', {
+    value: api,
+    writable: true,
+    configurable: true
+  });
+
+  return api;
+}
