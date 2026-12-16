@@ -32,17 +32,45 @@ function formatShortDate(iso: string): string {
 
 export function ThreadList(): React.ReactElement {
   const threads = useAppStore((s) => s.threads);
+  const folders = useAppStore((s) => s.folders);
   const activeThreadId = useAppStore((s) => s.activeThreadId);
   const selectThread = useAppStore((s) => s.selectThread);
+  const resumeDraftInComposer = useAppStore((s) => s.resumeDraftInComposer);
   const filterMode = useAppStore((s) => s.filterMode);
   const setFilterMode = useAppStore((s) => s.setFilterMode);
   const inlineSearch = useAppStore((s) => s.inlineSearch);
   const setInlineSearch = useAppStore((s) => s.setInlineSearch);
   const updateThreadFlags = useAppStore((s) => s.updateThreadFlags);
   const snoozeThread = useAppStore((s) => s.snoozeThread);
+  const refreshAccountsAndMeta = useAppStore((s) => s.refreshAccountsAndMeta);
+  const pushToast = useAppStore((s) => s.pushToast);
   const smartView = useAppStore((s) => s.smartView);
+  const selectedFolderId = useAppStore((s) => s.selectedFolderId);
+  const selectedAccountIds = useAppStore((s) => s.selectedAccountIds);
 
   const [snoozeTargetId, setSnoozeTargetId] = useState<string | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+
+  const handleLoadOlder = async (): Promise<void> => {
+    const targetFolder =
+      (selectedFolderId ? folders.find((f) => f.id === selectedFolderId && f.syncCursor) : undefined) ??
+      (selectedAccountIds.length > 0
+        ? folders.find((f) => f.role === 'inbox' && selectedAccountIds.includes(f.accountId) && f.syncCursor)
+        : undefined) ??
+      folders.find((f) => f.role === 'inbox' && f.syncCursor);
+    if (!targetFolder) {
+      pushToast({ tone: 'info', title: 'All local messages are already loaded' });
+      return;
+    }
+    setLoadingOlder(true);
+    try {
+      const res = await window.meridian.loadOlderMessages(targetFolder.accountId, targetFolder.id);
+      await refreshAccountsAndMeta();
+      pushToast({ tone: 'info', title: `Loaded ${res.added} older message(s)` });
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
   return (
     <section
@@ -101,11 +129,36 @@ export function ThreadList(): React.ReactElement {
                 key={thread.threadId}
                 role="button"
                 tabIndex={0}
-                onClick={() => void selectThread(thread.threadId)}
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData(
+                    'application/x-meridian-thread',
+                    JSON.stringify({
+                      threadId: thread.threadId,
+                      accountId: thread.accountId,
+                      subject: thread.subject,
+                      snippet: thread.snippet,
+                      fromName: primarySender?.name || '',
+                      fromEmail: primarySender?.email || '',
+                      latestMessageId: thread.latestMessageId
+                    })
+                  );
+                }}
+                onClick={() => {
+                  if (smartView === 'drafts' && thread.isDraft) {
+                    void resumeDraftInComposer(thread.threadId);
+                  } else {
+                    void selectThread(thread.threadId);
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    void selectThread(thread.threadId);
+                    if (smartView === 'drafts' && thread.isDraft) {
+                      void resumeDraftInComposer(thread.threadId);
+                    } else {
+                      void selectThread(thread.threadId);
+                    }
                   }
                 }}
                 className={`group relative cursor-pointer px-3 py-3 transition ${
@@ -226,6 +279,18 @@ export function ThreadList(): React.ReactElement {
             );
           })
         )}
+      </div>
+
+      <div className="border-t p-2">
+        <button
+          type="button"
+          disabled={loadingOlder}
+          onClick={() => void handleLoadOlder()}
+          className="w-full rounded-lg border py-1.5 text-[11px] font-medium text-slate-400 transition hover:border-indigo-500/50 hover:text-indigo-400 disabled:opacity-50"
+          style={{ backgroundColor: 'var(--bg-panel)' }}
+        >
+          {loadingOlder ? 'Loading older messages...' : 'Load older messages'}
+        </button>
       </div>
     </section>
   );

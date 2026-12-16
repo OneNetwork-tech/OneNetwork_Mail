@@ -158,3 +158,29 @@ export function sanitizeEmailHtml(rawHtml: string, options: SanitizeOptions): Sa
 
   return { html, blockedRemoteCount };
 }
+
+export interface InlineCidAsset {
+  contentId: string;
+  mimeType: string;
+  dataBase64: string;
+}
+
+export function resolveInlineCidImages(html: string, assets: InlineCidAsset[]): string {
+  if (!html || assets.length === 0) return html;
+  const lookup = new Map<string, InlineCidAsset>();
+  for (const asset of assets) {
+    const cleanCid = asset.contentId.replace(/^<|>$/g, '').trim().toLowerCase();
+    if (cleanCid) lookup.set(cleanCid, asset);
+  }
+
+  return html.replace(
+    /\bsrc\s*=\s*(?:"cid:([^"]+)"|'cid:([^']+)')/gi,
+    (full, dq?: string, sq?: string) => {
+      const cid = (dq ?? sq ?? '').trim().toLowerCase();
+      const asset = lookup.get(cid);
+      if (!asset) return full;
+      const mime = /^image\/[a-z0-9.+-]+$/i.test(asset.mimeType) ? asset.mimeType : 'image/png';
+      return `src="data:${mime};base64,${asset.dataBase64}"`;
+    }
+  );
+}

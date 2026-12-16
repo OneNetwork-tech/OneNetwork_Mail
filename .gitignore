@@ -7,5 +7,6 @@ release/
 *.sqlite-wal
 *.sqlite-shm
 *.log
+*.tsbuildinfo
 .DS_Store
 Thumbs.db

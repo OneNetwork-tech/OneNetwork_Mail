@@ -38,7 +38,20 @@ export interface ComposerDraftState {
   bodyHtml: string;
   inReplyToThreadId?: string;
   draftId?: string;
+  attachments?: Array<{ filename: string; path: string; sizeBytes?: number }>;
   mode: 'new' | 'reply' | 'reply_all' | 'forward';
+}
+
+export interface EventEditorDraft extends Partial<SaveEventInput> {
+  occurrenceOriginalStartAt?: string;
+  occurrenceOriginalEndAt?: string;
+}
+
+export interface PendingUndoSend {
+  id: string;
+  subject: string;
+  sendAt: string;
+  payload: SendMailInput;
 }
 
 export interface ToastNotice {
@@ -79,7 +92,8 @@ export interface AppStoreState {
 
   // Modals & Overlays
   composerDraft: ComposerDraftState | null;
-  eventEditorDraft: Partial<SaveEventInput> | null;
+  eventEditorDraft: EventEditorDraft | null;
+  pendingUndoSend: PendingUndoSend | null;
   searchOpen: boolean;
   commandPaletteOpen: boolean;
 
@@ -103,6 +117,7 @@ export interface AppStoreState {
 
   refreshThreads: () => Promise<void>;
   selectThread: (threadId: string | null, opts?: { allowRemoteImages?: boolean }) => Promise<void>;
+  resumeDraftInComposer: (threadId: string) => Promise<void>;
   loadRemoteImagesForActiveThread: () => Promise<void>;
   trustSender: (email: string, trusted: boolean) => Promise<void>;
   updateThreadFlags: (threadId: string, patch: MessageFlagPatch) => Promise<void>;
@@ -113,19 +128,32 @@ export interface AppStoreState {
   setCalendarMode: (mode: CalendarViewMode) => Promise<void>;
   setCalendarAnchorDate: (dateStr: string) => Promise<void>;
   shiftCalendarDate: (deltaDays: number) => Promise<void>;
+  shiftCalendarMonth: (deltaMonths: number) => Promise<void>;
   refreshEvents: () => Promise<void>;
   refreshTodayEvents: () => Promise<void>;
   toggleCalendarVisibility: (calendarId: string, visible: boolean) => Promise<void>;
   saveEvent: (input: SaveEventInput) => Promise<void>;
   deleteEvent: (eventId: string) => Promise<void>;
+  saveOccurrenceException: (
+    masterEventId: string,
+    originalStartIso: string,
+    override: SaveEventInput
+  ) => Promise<void>;
+  deleteOccurrence: (masterEventId: string, occurrenceStartIso: string) => Promise<void>;
+  rescheduleEvent: (
+    ev: ExpandedEventOccurrence,
+    newStartIso: string,
+    newEndIso: string
+  ) => Promise<void>;
 
   // Modals
   openComposer: (draft?: Partial<ComposerDraftState>) => void;
   closeComposer: () => void;
-  sendComposedMail: (input: SendMailInput) => Promise<void>;
-  openEventEditor: (draft?: Partial<SaveEventInput>) => void;
+  sendComposedMail: (input: SendMailInput, opts?: { sendAtIso?: string; immediate?: boolean }) => Promise<void>;
+  cancelPendingUndoSend: () => Promise<void>;
+  openEventEditor: (draft?: EventEditorDraft) => void;
   closeEventEditor: () => void;
-  openEventFromMessage: (msg: SanitizedMessage) => void;
+  openEventFromMessage: (msg: SanitizedMessage, slot?: { startAt: string; endAt: string }) => void;
   setSearchOpen: (open: boolean) => void;
   setCommandPaletteOpen: (open: boolean) => void;
 
@@ -175,7 +203,6 @@ export function computeCalendarWindow(anchorDateStr: string, mode: CalendarViewM
     const end = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 7, 23, 59, 59, 999);
     return { startIso: start.toISOString(), endIso: end.toISOString() };
   }
-  // agenda: next 14 days
   const end = new Date(anchor);
   end.setDate(end.getDate() + 14);
   end.setHours(23, 59, 59, 999);
@@ -193,7 +220,13 @@ const DEFAULT_SETTINGS: AppSettings = {
   googleClientId: '',
   googleClientSecretConfigured: false,
   microsoftClientId: '',
-  microsoftTenant: 'common'
+  microsoftTenant: 'common',
+  startWithWindows: false,
+  undoSendSeconds: 10,
+  aiProvider: 'local',
+  aiModel: 'gemini-2.5-flash',
+  aiBaseUrl: '',
+  aiApiKeyConfigured: false
 };
 
 const initialBaseState = {
@@ -220,7 +253,8 @@ const initialBaseState = {
   events: [] as ExpandedEventOccurrence[],
   todayEvents: [] as ExpandedEventOccurrence[],
   composerDraft: null as ComposerDraftState | null,
-  eventEditorDraft: null as Partial<SaveEventInput> | null,
+  eventEditorDraft: null as EventEditorDraft | null,
+  pendingUndoSend: null as PendingUndoSend | null,
   searchOpen: false,
   commandPaletteOpen: false,
   syncStatus: { accountId: 'all', state: 'idle' } as SyncStatusEvent,
@@ -233,24 +267,30 @@ function applyThemeClass(theme: 'dark' | 'light'): void {
   document.documentElement.classList.toggle('dark', theme === 'dark');
 }
 
+let undoDismissTimer: ReturnType<typeof setTimeout> | null = null;
+
 export const useAppStore = create<AppStoreState>((set, get) => ({
   ...initialBaseState,
 
-  resetState: () => set({ ...initialBaseState, calendarAnchorDate: toDateKey(new Date()) }),
+  resetState: () => {
+    if (undoDismissTimer) clearTimeout(undoDismissTimer);
+    set({ ...initialBaseState, calendarAnchorDate: toDateKey(new Date()) });
+  },
 
   bootstrap: async () => {
     const api = window.meridian;
     if (!api) return;
 
-    const [accounts, folders, calendars, settings] = await Promise.all([
+    const [accounts, folders, calendars, settings, senders] = await Promise.all([
       api.listAccounts(),
       api.listFolders(),
       api.listCalendars(),
-      api.getSettings()
+      api.getSettings(),
+      api.listSenders()
     ]);
 
     applyThemeClass(settings.theme);
-    set({ accounts, folders, calendars, settings, initialized: true });
+    set({ accounts, folders, calendars, settings, senders, initialized: true });
 
     await Promise.all([get().refreshThreads(), get().refreshEvents(), get().refreshTodayEvents()]);
 
@@ -329,6 +369,24 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
+  resumeDraftInComposer: async (threadId) => {
+    const msgs = await window.meridian.getThread(threadId);
+    const draftMsg = msgs.find((m) => m.isDraft) ?? msgs[msgs.length - 1];
+    if (!draftMsg) return;
+    get().openComposer({
+      accountId: draftMsg.accountId,
+      to: draftMsg.to.map((r) => r.email).join(', '),
+      cc: draftMsg.cc.map((r) => r.email).join(', '),
+      bcc: draftMsg.bcc.map((r) => r.email).join(', '),
+      subject: draftMsg.subject === '(No Subject)' ? '' : draftMsg.subject,
+      bodyText: draftMsg.bodyText,
+      bodyHtml: draftMsg.bodyHtml,
+      draftId: draftMsg.id,
+      inReplyToThreadId: draftMsg.threadId.startsWith('draft-') ? undefined : draftMsg.threadId,
+      mode: 'new'
+    });
+  },
+
   loadRemoteImagesForActiveThread: async () => {
     const id = get().activeThreadId;
     if (!id) return;
@@ -402,6 +460,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await get().refreshEvents();
   },
 
+  shiftCalendarMonth: async (deltaMonths) => {
+    const [y, m] = get().calendarAnchorDate.split('-').map(Number);
+    const next = new Date(y, (m || 1) - 1 + deltaMonths, 1);
+    set({ calendarAnchorDate: toDateKey(next) });
+    await get().refreshEvents();
+  },
+
   refreshEvents: async () => {
     const { startIso, endIso } = computeCalendarWindow(
       get().calendarAnchorDate,
@@ -445,6 +510,56 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     get().pushToast({ tone: 'info', title: 'Event deleted' });
   },
 
+  saveOccurrenceException: async (masterEventId, originalStartIso, override) => {
+    if (!window.meridian.saveOccurrenceException) return;
+    await window.meridian.saveOccurrenceException(masterEventId, originalStartIso, override);
+    set({ eventEditorDraft: null });
+    await Promise.all([get().refreshEvents(), get().refreshTodayEvents()]);
+    get().pushToast({ tone: 'success', title: 'Updated this occurrence only' });
+  },
+
+  deleteOccurrence: async (masterEventId, occurrenceStartIso) => {
+    if (!window.meridian.deleteOccurrence) return;
+    await window.meridian.deleteOccurrence(masterEventId, occurrenceStartIso);
+    set({ eventEditorDraft: null });
+    await Promise.all([get().refreshEvents(), get().refreshTodayEvents()]);
+    get().pushToast({ tone: 'info', title: 'Removed this occurrence from series' });
+  },
+
+  rescheduleEvent: async (ev, newStartIso, newEndIso) => {
+    const cal = get().calendars.find((c) => c.id === ev.calendarId);
+    if (cal?.readOnly) {
+      get().pushToast({ tone: 'warning', title: 'Read-only calendar cannot be rescheduled' });
+      return;
+    }
+    const startMs = new Date(newStartIso).getTime();
+    const endMs = new Date(newEndIso).getTime();
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) return;
+
+    const payload: SaveEventInput = {
+      id: ev.eventId,
+      accountId: ev.accountId,
+      calendarId: ev.calendarId,
+      title: ev.title,
+      description: ev.description,
+      location: ev.location,
+      meetingUrl: ev.meetingUrl,
+      startAt: newStartIso,
+      endAt: newEndIso,
+      isAllDay: ev.isAllDay,
+      rrule: ev.isRecurring ? null : ev.rrule,
+      attendees: ev.attendees,
+      reminderMinutes: ev.reminderMinutes,
+      sourceMessageId: ev.sourceMessageId
+    };
+
+    if (ev.isRecurring && window.meridian.saveOccurrenceException) {
+      await get().saveOccurrenceException(ev.eventId, ev.startAt, payload);
+    } else {
+      await get().saveEvent(payload);
+    }
+  },
+
   openComposer: (draft) => {
     const defaultAcc =
       get().accounts.find((a) => a.capabilities.mail)?.id ?? get().accounts[0]?.id ?? '';
@@ -459,6 +574,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         bodyHtml: draft?.bodyHtml ?? '',
         inReplyToThreadId: draft?.inReplyToThreadId,
         draftId: draft?.draftId,
+        attachments: draft?.attachments,
         mode: draft?.mode ?? 'new'
       }
     });
@@ -466,11 +582,75 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   closeComposer: () => set({ composerDraft: null }),
 
-  sendComposedMail: async (input) => {
+  sendComposedMail: async (input, opts) => {
+    const delaySec = get().settings.undoSendSeconds ?? 0;
+
+    if (opts?.sendAtIso && window.meridian.scheduleSend) {
+      await window.meridian.scheduleSend(input, opts.sendAtIso);
+      set({ composerDraft: null });
+      get().pushToast({
+        tone: 'success',
+        title: 'Email scheduled',
+        detail: `Will send at ${new Date(opts.sendAtIso).toLocaleString()}`
+      });
+      return;
+    }
+
+    if (!opts?.immediate && delaySec > 0 && window.meridian.scheduleSend) {
+      const sendAt = new Date(Date.now() + delaySec * 1000).toISOString();
+      const queued = await window.meridian.scheduleSend(input, sendAt);
+      set({
+        composerDraft: null,
+        pendingUndoSend: {
+          id: queued.id,
+          subject: input.subject || '(No Subject)',
+          sendAt,
+          payload: input
+        }
+      });
+      if (undoDismissTimer) clearTimeout(undoDismissTimer);
+      undoDismissTimer = setTimeout(() => {
+        if (get().pendingUndoSend?.id === queued.id) {
+          set({ pendingUndoSend: null });
+        }
+      }, delaySec * 1000);
+      return;
+    }
+
     await window.meridian.sendMail(input);
     set({ composerDraft: null });
     await get().refreshThreads();
     get().pushToast({ tone: 'success', title: 'Email sent' });
+  },
+
+  cancelPendingUndoSend: async () => {
+    const pending = get().pendingUndoSend;
+    if (!pending) return;
+    if (undoDismissTimer) clearTimeout(undoDismissTimer);
+    const res = await window.meridian.cancelScheduledSend?.(pending.id);
+    set({ pendingUndoSend: null });
+    if (res?.cancelled) {
+      get().openComposer({
+        accountId: pending.payload.accountId,
+        to: pending.payload.to.map((r) => r.email).join(', '),
+        cc: (pending.payload.cc ?? []).map((r) => r.email).join(', '),
+        bcc: (pending.payload.bcc ?? []).map((r) => r.email).join(', '),
+        subject: pending.payload.subject,
+        bodyText: pending.payload.bodyText,
+        bodyHtml: pending.payload.bodyHtml,
+        inReplyToThreadId: pending.payload.inReplyToThreadId,
+        draftId: pending.payload.draftId,
+        attachments: pending.payload.attachments?.map((a) => ({
+          filename: a.filename,
+          path: a.path,
+          sizeBytes: 0
+        })),
+        mode: 'new'
+      });
+      get().pushToast({ tone: 'info', title: 'Send cancelled — returned to composer' });
+    } else {
+      get().pushToast({ tone: 'warning', title: 'Email was already sent' });
+    }
   },
 
   openEventEditor: (draft) => {
@@ -498,14 +678,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         attendees: draft?.attendees ?? [],
         reminderMinutes: draft?.reminderMinutes ?? 15,
         sourceMessageId: draft?.sourceMessageId ?? null,
-        id: draft?.id
+        id: draft?.id,
+        occurrenceOriginalStartAt: draft?.occurrenceOriginalStartAt,
+        occurrenceOriginalEndAt: draft?.occurrenceOriginalEndAt
       }
     });
   },
 
   closeEventEditor: () => set({ eventEditorDraft: null }),
 
-  openEventFromMessage: (msg) => {
+  openEventFromMessage: (msg, slot) => {
     const accountCal =
       get().calendars.find((c) => c.accountId === msg.accountId && !c.readOnly) ??
       get().calendars.find((c) => !c.readOnly);
@@ -522,6 +704,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       calendarId: accountCal?.id ?? '',
       title: msg.subject.replace(/^(Re:|Fwd:)\s*/i, ''),
       description: `Scheduled from email by ${msg.fromName} (${msg.fromEmail}):\n\n${msg.snippet}`,
+      startAt: slot?.startAt,
+      endAt: slot?.endAt,
       attendees,
       sourceMessageId: msg.id
     });

@@ -39,6 +39,9 @@ function toOccurrence(
     isAllDay: event.isAllDay,
     isRecurring: Boolean(event.rrule),
     rrule: event.rrule,
+    exdates: event.exdates ?? [],
+    parentEventId: event.parentEventId ?? null,
+    recurrenceId: event.recurrenceId ?? null,
     status: event.status,
     rsvpStatus: event.rsvpStatus,
     attendees: event.attendees,
@@ -138,6 +141,11 @@ export function expandEventsInRange(
 
       const dtStart = ICAL.Time.fromJSDate(effectiveStart, true);
       const iterator = recur.iterator(dtStart);
+      const excludedMs = new Set(
+        (event.exdates ?? [])
+          .map((iso) => new Date(iso).getTime())
+          .filter((ms) => !Number.isNaN(ms))
+      );
 
       let emitted = 0;
       let rawSteps = 0;
@@ -150,6 +158,16 @@ export function expandEventsInRange(
         const occStart = nextTime.toJSDate();
         const occStartMs = occStart.getTime();
         if (occStartMs > rangeEndMs) break;
+
+        // Skip single-occurrence EXDATE exclusions (within 60s tolerance for timezone rounding)
+        let isExcluded = false;
+        for (const exMs of excludedMs) {
+          if (Math.abs(occStartMs - exMs) < 60_000) {
+            isExcluded = true;
+            break;
+          }
+        }
+        if (isExcluded) continue;
 
         const occEndMs = occStartMs + durationMs;
         if (occEndMs >= rangeStartMs && occStartMs <= rangeEndMs) {

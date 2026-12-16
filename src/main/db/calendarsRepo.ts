@@ -37,6 +37,9 @@ interface EventRow {
   is_all_day: number;
   timezone: string;
   rrule: string | null;
+  exdates_json: string;
+  parent_event_id: string | null;
+  recurrence_id: string | null;
   status: string;
   rsvp_status: string;
   attendees_json: string;
@@ -75,6 +78,9 @@ function mapEvent(row: EventRow): CalendarEvent {
     isAllDay: row.is_all_day === 1,
     timezone: row.timezone,
     rrule: row.rrule,
+    exdates: row.exdates_json ? (JSON.parse(row.exdates_json) as string[]) : [],
+    parentEventId: row.parent_event_id ?? null,
+    recurrenceId: row.recurrence_id ?? null,
     status: row.status as EventStatus,
     rsvpStatus: row.rsvp_status as RsvpStatus,
     attendees: JSON.parse(row.attendees_json) as EventAttendee[],
@@ -160,9 +166,9 @@ export class CalendarsRepo {
       .prepare(
         `INSERT INTO events (
           id, account_id, calendar_id, remote_uid, etag, title, description, location,
-          meeting_url, start_at, end_at, is_all_day, timezone, rrule, status, rsvp_status,
-          attendees_json, reminder_minutes, source_message_id, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          meeting_url, start_at, end_at, is_all_day, timezone, rrule, exdates_json, parent_event_id, recurrence_id,
+          status, rsvp_status, attendees_json, reminder_minutes, source_message_id, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           calendar_id = excluded.calendar_id,
           remote_uid = COALESCE(excluded.remote_uid, events.remote_uid),
@@ -176,6 +182,9 @@ export class CalendarsRepo {
           is_all_day = excluded.is_all_day,
           timezone = excluded.timezone,
           rrule = excluded.rrule,
+          exdates_json = excluded.exdates_json,
+          parent_event_id = excluded.parent_event_id,
+          recurrence_id = excluded.recurrence_id,
           status = excluded.status,
           rsvp_status = excluded.rsvp_status,
           attendees_json = excluded.attendees_json,
@@ -198,6 +207,9 @@ export class CalendarsRepo {
         event.isAllDay ? 1 : 0,
         event.timezone,
         event.rrule,
+        JSON.stringify(event.exdates ?? []),
+        event.parentEventId ?? null,
+        event.recurrenceId ?? null,
         event.status,
         event.rsvpStatus,
         JSON.stringify(event.attendees),
@@ -229,6 +241,9 @@ export class CalendarsRepo {
       isAllDay: input.isAllDay ?? false,
       timezone: input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC',
       rrule: input.rrule ?? null,
+      exdates: existing?.exdates ?? [],
+      parentEventId: existing?.parentEventId ?? null,
+      recurrenceId: existing?.recurrenceId ?? null,
       status: input.status ?? 'confirmed',
       rsvpStatus: input.rsvpStatus ?? 'accepted',
       attendees: input.attendees ?? [],
@@ -244,12 +259,18 @@ export class CalendarsRepo {
     remoteUid: string,
     data: Omit<CalendarEvent, 'id' | 'accountId' | 'calendarId' | 'remoteUid'>
   ): CalendarEvent {
-    const existing = this.db
-      .prepare('SELECT id FROM events WHERE account_id = ? AND calendar_id = ? AND remote_uid = ?')
-      .get(accountId, calendarId, remoteUid) as unknown as { id: string } | undefined;
+    const existingRow = this.db
+      .prepare('SELECT * FROM events WHERE account_id = ? AND calendar_id = ? AND remote_uid = ?')
+      .get(accountId, calendarId, remoteUid) as unknown as EventRow | undefined;
+    const existing = existingRow ? mapEvent(existingRow) : null;
 
     return this.upsertEvent({
       ...data,
+      exdates: data.exdates ?? existing?.exdates ?? [],
+      parentEventId:
+        data.parentEventId !== undefined ? data.parentEventId : (existing?.parentEventId ?? null),
+      recurrenceId:
+        data.recurrenceId !== undefined ? data.recurrenceId : (existing?.recurrenceId ?? null),
       id: existing?.id ?? randomUUID(),
       accountId,
       calendarId,
@@ -258,7 +279,58 @@ export class CalendarsRepo {
   }
 
   deleteEvent(eventId: string): void {
-    this.db.prepare('DELETE FROM events WHERE id = ?').run(eventId);
+    this.db.prepare('DELETE FROM events WHERE id = ? OR parent_event_id = ?').run(eventId, eventId);
+  }
+
+  addExdate(masterEventId: string, occurrenceStartIso: string): CalendarEvent | null {
+    const master = this.getEvent(masterEventId);
+    if (!master) return null;
+    const set = new Set(master.exdates ?? []);
+    set.add(occurrenceStartIso);
+    return this.upsertEvent({
+      ...master,
+      exdates: Array.from(set),
+      updatedAt: new Date().toISOString()
+    });
+  }
+
+  saveOccurrenceException(
+    masterEventId: string,
+    originalStartIso: string,
+    override: SaveEventInput
+  ): CalendarEvent {
+    const master = this.getEvent(masterEventId);
+    if (!master) {
+      throw new Error('Master recurring event not found');
+    }
+    this.addExdate(masterEventId, originalStartIso);
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    return this.upsertEvent({
+      id,
+      accountId: override.accountId || master.accountId,
+      calendarId: override.calendarId || master.calendarId,
+      remoteUid: `${master.remoteUid ?? master.id}-ex-${Date.now()}`,
+      etag: null,
+      title: override.title,
+      description: override.description ?? master.description,
+      location: override.location ?? master.location,
+      meetingUrl: override.meetingUrl ?? master.meetingUrl,
+      startAt: override.startAt,
+      endAt: override.endAt,
+      isAllDay: override.isAllDay ?? master.isAllDay,
+      timezone: override.timezone ?? master.timezone,
+      rrule: null,
+      exdates: [],
+      parentEventId: master.id,
+      recurrenceId: originalStartIso,
+      status: override.status ?? 'confirmed',
+      rsvpStatus: override.rsvpStatus ?? 'accepted',
+      attendees: override.attendees ?? master.attendees,
+      reminderMinutes: override.reminderMinutes ?? master.reminderMinutes,
+      sourceMessageId: override.sourceMessageId ?? master.sourceMessageId,
+      updatedAt: now
+    });
   }
 
   listCandidateEventsForWindow(

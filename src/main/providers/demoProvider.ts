@@ -336,6 +336,8 @@ export function seedDemoWorkspace(repos: DemoRepos): void {
     hasAttachments: false,
     icsPayload: null,
     icsRsvpStatus: null,
+    listUnsubscribeUrl: 'https://systemsweekly.dev/unsubscribe?id=214',
+    listUnsubscribePost: true,
     createdAt: nowIso
   });
 

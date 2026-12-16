@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import type {
+  Attachment,
   OAuthTokens,
   OutboxMutation,
   RsvpStatus,
@@ -142,14 +143,22 @@ export class MicrosoftProvider implements ProviderAdapter {
     });
 
     const top = Math.min(settings.syncMaxMessagesPerFolder, 100);
-    const res = await this.fetchImpl(
-      `https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=${top}&$orderby=receivedDateTime desc`,
-      { headers: { Authorization: `Bearer ${token}` } }
-    );
+    const delta = ctx.accountsRepo.getSyncDelta(ctx.account.id);
+    const freshUrl = `https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$top=${top}&$orderby=receivedDateTime desc`;
+    const url = delta.graphMailDeltaLink || freshUrl;
+
+    let res = await this.fetchImpl(url, { headers: { Authorization: `Bearer ${token}` } });
     if (res.status === 401) throw new ReauthRequiredError();
+    if (delta.graphMailDeltaLink && (res.status === 410 || res.status === 404)) {
+      // Delta token expired — clear it and recover with a fresh delta sync
+      ctx.accountsRepo.setSyncDelta(ctx.account.id, { graphMailDeltaLink: undefined });
+      res = await this.fetchImpl(freshUrl, { headers: { Authorization: `Bearer ${token}` } });
+      if (res.status === 401) throw new ReauthRequiredError();
+    }
     if (!res.ok) throw new Error(`Microsoft Graph mail sync failed (${res.status})`);
 
     const data = (await res.json()) as {
+      '@odata.deltaLink'?: string;
       value?: Array<{
         id: string;
         conversationId?: string;
@@ -174,9 +183,10 @@ export class MicrosoftProvider implements ProviderAdapter {
       const fromName = msg.from?.emailAddress?.name || fromEmail || 'Unknown';
       const bodyContent = msg.body?.content ?? msg.bodyPreview ?? '';
       const isHtml = (msg.body?.contentType ?? '').toLowerCase() === 'html';
+      const localMsgId = randomUUID();
 
       ctx.messagesRepo.upsertMessage({
-        id: randomUUID(),
+        id: localMsgId,
         accountId: ctx.account.id,
         folderId: inbox.id,
         remoteUid: msg.id,
@@ -212,10 +222,72 @@ export class MicrosoftProvider implements ProviderAdapter {
         icsRsvpStatus: null,
         createdAt: new Date().toISOString()
       });
+
+      if (msg.hasAttachments) {
+        try {
+          const attRes = await this.fetchImpl(
+            `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(
+              msg.id
+            )}/attachments?$select=id,name,contentType,size,contentId`,
+            { headers: { Authorization: `Bearer ${token}` } }
+          );
+          if (attRes.ok) {
+            const attData = (await attRes.json()) as {
+              value?: Array<{
+                id: string;
+                name?: string;
+                contentType?: string;
+                size?: number;
+                contentId?: string | null;
+              }>;
+            };
+            for (const att of attData.value ?? []) {
+              ctx.messagesRepo.upsertAttachment({
+                id: randomUUID(),
+                messageId: localMsgId,
+                filename: att.name || 'attachment',
+                mimeType: att.contentType || 'application/octet-stream',
+                sizeBytes: att.size ?? 0,
+                localPath: null,
+                contentId: att.contentId ?? null,
+                remotePartId: att.id,
+                isDownloaded: false
+              });
+            }
+          }
+        } catch {
+          // Non-fatal: message is still persisted
+        }
+      }
       added += 1;
     }
 
+    if (data['@odata.deltaLink']) {
+      ctx.accountsRepo.setSyncDelta(ctx.account.id, {
+        graphMailDeltaLink: data['@odata.deltaLink']
+      });
+    }
+
     return { added };
+  }
+
+  async downloadAttachment(
+    ctx: ProviderContext,
+    message: { remoteUid: string | null },
+    attachment: Attachment
+  ): Promise<Buffer | null> {
+    if (!message.remoteUid || !attachment.remotePartId) return null;
+    const token = await this.ensureAccessToken(ctx);
+    const res = await this.fetchImpl(
+      `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(
+        message.remoteUid
+      )}/attachments/${encodeURIComponent(attachment.remotePartId)}/$value`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (res.status === 401) throw new ReauthRequiredError();
+    if (!res.ok) return null;
+    const arr = await res.arrayBuffer();
+    return Buffer.from(arr);
   }
 
   async syncCalendar(ctx: ProviderContext): Promise<SyncResult> {

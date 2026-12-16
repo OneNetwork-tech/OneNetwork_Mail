@@ -2,12 +2,25 @@ import React from 'react';
 import {
   CalendarPlus,
   Command,
+  Minus,
   PanelLeft,
   PanelRight,
   PenSquare,
-  Search
+  Search,
+  Square,
+  X
 } from 'lucide-react';
 import { useAppStore } from '../../store/appStore';
+
+function isTodayLocal(iso: string): boolean {
+  const d = new Date(iso);
+  const now = new Date();
+  return (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  );
+}
 
 export function TopBar(): React.ReactElement {
   const activeView = useAppStore((s) => s.activeView);
@@ -20,15 +33,18 @@ export function TopBar(): React.ReactElement {
   const openEventEditor = useAppStore((s) => s.openEventEditor);
   const todayEvents = useAppStore((s) => s.todayEvents);
 
-  const conflictCount = todayEvents.filter((e) => e.conflictCount > 0).length;
+  // Count strictly today's schedule overlaps
+  const conflictCount = todayEvents.filter(
+    (e) => e.conflictCount > 0 && isTodayLocal(e.startAt)
+  ).length;
 
   return (
     <header
-      className="flex h-12 shrink-0 items-center justify-between border-b px-3"
+      className="meridian-drag flex h-12 shrink-0 items-center justify-between border-b pl-3 pr-1.5 select-none"
       style={{ backgroundColor: 'var(--bg-sidebar)' }}
     >
-      <div className="flex items-center gap-2">
-        {(activeView === 'mail' || activeView === 'calendar' || activeView === 'split') && (
+      <div className="meridian-no-drag flex items-center gap-2">
+        {(activeView === 'mail' || activeView === 'calendar') && (
           <button
             type="button"
             onClick={toggleSidebar}
@@ -50,7 +66,7 @@ export function TopBar(): React.ReactElement {
       <button
         type="button"
         onClick={() => setSearchOpen(true)}
-        className="flex h-8 w-full max-w-md items-center justify-between rounded-lg border px-3 text-xs text-slate-400 transition hover:border-indigo-500/50"
+        className="meridian-no-drag flex h-8 w-full max-w-md items-center justify-between rounded-lg border px-3 text-xs text-slate-400 transition hover:border-indigo-500/50"
         style={{ backgroundColor: 'var(--bg-panel)' }}
       >
         <span className="flex items-center gap-2">
@@ -60,7 +76,7 @@ export function TopBar(): React.ReactElement {
         <kbd className="rounded border px-1.5 py-0.5 text-[10px] font-medium text-slate-400">/</kbd>
       </button>
 
-      <div className="flex items-center gap-1.5">
+      <div className="meridian-no-drag flex items-center gap-1.5">
         <button
           type="button"
           onClick={() => openComposer()}
@@ -107,6 +123,34 @@ export function TopBar(): React.ReactElement {
             <PanelRight className="h-4 w-4" />
           </button>
         )}
+
+        {/* Native Windows Frameless Controls */}
+        <div className="ml-2 flex items-center border-l pl-2">
+          <button
+            type="button"
+            aria-label="Minimize window"
+            onClick={() => void window.meridian?.windowMinimize?.()}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-500/15 hover:text-slate-100"
+          >
+            <Minus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-label="Maximize window"
+            onClick={() => void window.meridian?.windowToggleMaximize?.()}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-500/15 hover:text-slate-100"
+          >
+            <Square className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            aria-label="Close window"
+            onClick={() => void window.meridian?.windowClose?.()}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-600 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       </div>
     </header>
   );

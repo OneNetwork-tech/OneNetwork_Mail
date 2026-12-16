@@ -1,4 +1,5 @@
 import { app, BrowserWindow, Notification, shell } from 'electron';
+import { existsSync } from 'fs';
 import { join } from 'path';
 import { IPC_EVENTS } from '../shared/ipc';
 import type { Account } from '../shared/types';
@@ -8,6 +9,8 @@ import { AccountsRepo } from './db/accountsRepo';
 import { MessagesRepo } from './db/messagesRepo';
 import { CalendarsRepo } from './db/calendarsRepo';
 import { OutboxRepo } from './db/outboxRepo';
+import { RulesRepo } from './db/rulesRepo';
+import { ScheduledSendRepo } from './db/scheduledSendRepo';
 import { SettingsRepo } from './db/settingsRepo';
 import { CredentialStore } from './security/credentialStore';
 import { seedDemoWorkspace } from './providers/demoProvider';
@@ -17,7 +20,7 @@ import { GoogleProvider } from './providers/googleProvider';
 import { MicrosoftProvider } from './providers/microsoftProvider';
 import type { ProviderAdapter } from './providers/types';
 import { SyncManager } from './sync/syncManager';
-import { registerIpcHandlers } from './ipc/handlers';
+import { dispatchSendMail, registerIpcHandlers } from './ipc/handlers';
 import { createAppTray } from './tray';
 
 app.setAppUserModelId('com.meridian.desktop');
@@ -25,6 +28,7 @@ app.setAppUserModelId('com.meridian.desktop');
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
 let closeToTrayEnabled = true;
+let cleanupResources: (() => void) | null = null;
 
 function broadcast(channel: string, payload?: unknown): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -32,15 +36,27 @@ function broadcast(channel: string, payload?: unknown): void {
   }
 }
 
+function resolveAppIconPath(): string | undefined {
+  const candidates = [
+    join(app.getAppPath(), 'build', 'icon.ico'),
+    join(app.getAppPath(), 'build', 'icon.png'),
+    join(__dirname, '../../build/icon.ico')
+  ];
+  return candidates.find((p) => existsSync(p));
+}
+
 function createMainWindow(): BrowserWindow {
+  const iconPath = resolveAppIconPath();
   const win = new BrowserWindow({
     width: 1440,
     height: 920,
     minWidth: 1024,
     minHeight: 680,
     show: false,
+    frame: false,
     title: 'Meridian — Unified Mail & Calendar',
-    backgroundColor: '#0b0f19',
+    backgroundColor: '#090d16',
+    icon: iconPath,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -66,6 +82,19 @@ function createMainWindow(): BrowserWindow {
       void shell.openExternal(url);
     }
     return { action: 'deny' };
+  });
+
+  // Block external top-level navigation inside the Electron shell
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    const devOrigin = process.env['ELECTRON_RENDERER_URL'];
+    const isAllowedLocal =
+      targetUrl.startsWith('file://') || (devOrigin ? targetUrl.startsWith(devOrigin) : false);
+    if (!isAllowedLocal) {
+      event.preventDefault();
+      if (targetUrl.startsWith('https://') || targetUrl.startsWith('http://')) {
+        void shell.openExternal(targetUrl);
+      }
+    }
   });
 
   const rendererUrl = process.env['ELECTRON_RENDERER_URL'];
@@ -100,6 +129,8 @@ if (!gotSingleInstanceLock) {
     const messagesRepo = new MessagesRepo(db);
     const calendarsRepo = new CalendarsRepo(db);
     const outboxRepo = new OutboxRepo(db);
+    const rulesRepo = new RulesRepo(db);
+    const scheduledSendRepo = new ScheduledSendRepo(db);
     const settingsRepo = new SettingsRepo(db, credentialStore);
 
     closeToTrayEnabled = settingsRepo.getSettings().closeToTray;
@@ -128,6 +159,9 @@ if (!gotSingleInstanceLock) {
             loadOlderMail: (ctx, folderId) => imapSmtpProvider.loadOlderMail(ctx, folderId),
             sendMail: (ctx, input) => imapSmtpProvider.sendMail(ctx, input),
             rsvpInvite: (ctx, payload) => imapSmtpProvider.rsvpInvite(ctx, payload),
+            downloadAttachment: (ctx, msg, att) =>
+              imapSmtpProvider.downloadAttachment(ctx, msg, att),
+            startIdleWatcher: (ctx, cb) => imapSmtpProvider.startIdleWatcher(ctx, cb),
             syncCalendar: (ctx) => calDavProvider.syncCalendar(ctx),
             applyOutboxMutation: async (mut, ctx) => {
               if (mut.entityType === 'event') {
@@ -147,9 +181,25 @@ if (!gotSingleInstanceLock) {
       messagesRepo,
       calendarsRepo,
       outboxRepo,
+      rulesRepo,
+      scheduledSendRepo,
       settingsRepo,
       credentialStore,
       resolveAdapter,
+      onSendScheduledMail: async (payload) => {
+        await dispatchSendMail(
+          {
+            accountsRepo,
+            messagesRepo,
+            calendarsRepo,
+            settingsRepo,
+            credentialStore,
+            resolveAdapter,
+            notifyMailUpdated: () => broadcast(IPC_EVENTS.MAIL_UPDATED)
+          },
+          payload
+        );
+      },
       onStatus: (ev) => broadcast(IPC_EVENTS.SYNC_STATUS, ev),
       onConflict: (ev) => broadcast(IPC_EVENTS.SYNC_CONFLICT, ev),
       onNotify: ({ title, body }) => {
@@ -161,11 +211,25 @@ if (!gotSingleInstanceLock) {
       onCalendarUpdated: () => broadcast(IPC_EVENTS.CALENDAR_UPDATED)
     });
 
+    let cleaned = false;
+    cleanupResources = () => {
+      if (cleaned) return;
+      cleaned = true;
+      syncManager.stop();
+      try {
+        db.close();
+      } catch {
+        // Ignore already-closed DB
+      }
+    };
+
     registerIpcHandlers({
       accountsRepo,
       messagesRepo,
       calendarsRepo,
       outboxRepo,
+      rulesRepo,
+      scheduledSendRepo,
       settingsRepo,
       credentialStore,
       syncManager,
@@ -174,8 +238,16 @@ if (!gotSingleInstanceLock) {
       googleProvider,
       microsoftProvider,
       resolveAdapter,
-      onSettingsChanged: (closeToTray) => {
+      getWindow: () => mainWindow,
+      onSettingsChanged: ({ closeToTray, startWithWindows }) => {
         closeToTrayEnabled = closeToTray;
+        if (startWithWindows !== undefined && process.platform === 'win32') {
+          try {
+            app.setLoginItemSettings({ openAtLogin: startWithWindows });
+          } catch {
+            // Ignore in unsupported dev shells
+          }
+        }
       },
       notifyMailUpdated: () => broadcast(IPC_EVENTS.MAIL_UPDATED),
       notifyCalendarUpdated: () => broadcast(IPC_EVENTS.CALENDAR_UPDATED)
@@ -187,8 +259,6 @@ if (!gotSingleInstanceLock) {
       onSyncNow: () => void syncManager.syncAll(),
       onQuit: () => {
         isQuitting = true;
-        syncManager.stop();
-        db.close();
         app.quit();
       }
     });
@@ -206,10 +276,12 @@ if (!gotSingleInstanceLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    cleanupResources?.();
   });
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin' && !closeToTrayEnabled) {
+      cleanupResources?.();
       app.quit();
     }
   });

@@ -48,7 +48,22 @@ describe('Unified Calendar, Event Editor, and Mail Composer (Task 7)', () => {
   });
 
   it('auto-selects receiving account in MailComposerModal and sends via window.meridian.sendMail', async () => {
-    const api = installMockMeridian();
+    const api = installMockMeridian({
+      getSettings: async () => ({
+        theme: 'dark',
+        density: 'comfortable',
+        syncIntervalMinutes: 5,
+        syncWindowDays: 60,
+        syncMaxMessagesPerFolder: 200,
+        closeToTray: true,
+        blockRemoteImagesByDefault: true,
+        googleClientId: '',
+        googleClientSecretConfigured: false,
+        microsoftClientId: '',
+        microsoftTenant: 'common',
+        undoSendSeconds: 0
+      })
+    });
     await useAppStore.getState().bootstrap();
     useAppStore.getState().openComposer({
       accountId: 'acc-personal',

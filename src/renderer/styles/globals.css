@@ -51,6 +51,14 @@
   }
 }
 
+/* Frameless desktop titlebar drag regions */
+.meridian-drag {
+  -webkit-app-region: drag;
+}
+.meridian-no-drag {
+  -webkit-app-region: no-drag;
+}
+
 /* Crisp custom scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

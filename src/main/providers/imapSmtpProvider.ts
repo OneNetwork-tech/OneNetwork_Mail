@@ -4,6 +4,7 @@ import { simpleParser } from 'mailparser';
 import nodemailer from 'nodemailer';
 import type {
   AccountInput,
+  Attachment,
   ConnectionTestResult,
   EmailAddress,
   FolderRole,
@@ -13,6 +14,7 @@ import type {
 } from '../../shared/types';
 import { classifyFocused } from '../domain/focusedClassifier';
 import { buildItipReplyIcs } from '../domain/icsService';
+import { parseListUnsubscribeHeader } from '../domain/unsubscribe';
 import type { ProviderAdapter, ProviderContext, SyncResult } from './types';
 
 export interface SmtpTransportLike {
@@ -160,7 +162,10 @@ export class ImapSmtpProvider implements ProviderAdapter {
           if (slice.length === 0) continue;
 
           const oldestUid = slice[0];
-          ctx.accountsRepo.updateFolderCursor(folder.id, String(oldestUid));
+          const existingCursor = folder.syncCursor ? Number(folder.syncCursor) : null;
+          if (!existingCursor || Number.isNaN(existingCursor) || oldestUid < existingCursor) {
+            ctx.accountsRepo.updateFolderCursor(folder.id, String(oldestUid));
+          }
 
           for await (const fetched of client.fetch(slice, { uid: true, flags: true, source: true }, { uid: true })) {
             const remoteUid = String(fetched.uid);
@@ -186,6 +191,10 @@ export class ImapSmtpProvider implements ProviderAdapter {
               parsed.messageId ||
               `${ctx.account.id}-${remoteUid}`;
 
+            const unsub = parseListUnsubscribeHeader(
+              headersObj['list-unsubscribe'],
+              headersObj['list-unsubscribe-post']
+            );
             const msgId = randomUUID();
             ctx.messagesRepo.upsertMessage({
               id: msgId,
@@ -218,18 +227,22 @@ export class ImapSmtpProvider implements ProviderAdapter {
               hasAttachments: parsed.attachments.length > 0,
               icsPayload,
               icsRsvpStatus: icsPayload ? 'needs_action' : null,
+              listUnsubscribeUrl: unsub.url,
+              listUnsubscribePost: unsub.oneClickPost,
               createdAt: new Date().toISOString()
             });
 
-            for (const att of parsed.attachments) {
+            for (let attIdx = 0; attIdx < parsed.attachments.length; attIdx += 1) {
+              const att = parsed.attachments[attIdx];
               ctx.messagesRepo.upsertAttachment({
                 id: randomUUID(),
                 messageId: msgId,
-                filename: att.filename || 'attachment',
+                filename: att.filename || `attachment-${attIdx + 1}`,
                 mimeType: att.contentType || 'application/octet-stream',
                 sizeBytes: att.size ?? att.content.length,
                 localPath: null,
                 contentId: att.cid ?? null,
+                remotePartId: String(attIdx),
                 isDownloaded: false
               });
             }
@@ -270,9 +283,22 @@ export class ImapSmtpProvider implements ProviderAdapter {
           }
           const parsed = await simpleParser(fetched.source);
           const fromEntry = parsed.from?.value?.[0];
+          const headersObj: Record<string, string> = {};
+          parsed.headers.forEach((val, key) => {
+            headersObj[key] = typeof val === 'string' ? val : String(val);
+          });
+          const icsAtt = parsed.attachments.find(
+            (a) => a.contentType?.includes('text/calendar') || a.filename?.toLowerCase().endsWith('.ics')
+          );
+          const icsPayload = icsAtt ? icsAtt.content.toString('utf8') : null;
+          const unsub = parseListUnsubscribeHeader(
+            headersObj['list-unsubscribe'],
+            headersObj['list-unsubscribe-post']
+          );
           const bodyText = parsed.text ?? '';
+          const msgId = randomUUID();
           ctx.messagesRepo.upsertMessage({
-            id: randomUUID(),
+            id: msgId,
             accountId: ctx.account.id,
             folderId: folder.id,
             remoteUid,
@@ -282,7 +308,7 @@ export class ImapSmtpProvider implements ProviderAdapter {
             fromName: fromEntry?.name || fromEntry?.address || 'Unknown',
             fromEmail: fromEntry?.address || '',
             to: normalizeAddresses(Array.isArray(parsed.to) ? parsed.to.flatMap((x) => x.value) : parsed.to?.value),
-            cc: [],
+            cc: normalizeAddresses(Array.isArray(parsed.cc) ? parsed.cc.flatMap((x) => x.value) : parsed.cc?.value),
             bcc: [],
             snippet: bodyText.replace(/\s+/g, ' ').trim().slice(0, 140),
             bodyText,
@@ -291,16 +317,32 @@ export class ImapSmtpProvider implements ProviderAdapter {
             isRead: fetched.flags?.has('\\Seen') ?? false,
             isStarred: fetched.flags?.has('\\Flagged') ?? false,
             isPinned: false,
-            isFocused: classifyFocused({ fromEmail: fromEntry?.address || '' }),
+            isFocused: classifyFocused({ headers: headersObj, fromEmail: fromEntry?.address || '' }),
             isArchived: folder.role === 'archive',
             isTrashed: folder.role === 'trash',
             isDraft: folder.role === 'drafts',
             snoozedUntil: null,
             hasAttachments: parsed.attachments.length > 0,
-            icsPayload: null,
-            icsRsvpStatus: null,
+            icsPayload,
+            icsRsvpStatus: icsPayload ? 'needs_action' : null,
+            listUnsubscribeUrl: unsub.url,
+            listUnsubscribePost: unsub.oneClickPost,
             createdAt: new Date().toISOString()
           });
+          for (let attIdx = 0; attIdx < parsed.attachments.length; attIdx += 1) {
+            const att = parsed.attachments[attIdx];
+            ctx.messagesRepo.upsertAttachment({
+              id: randomUUID(),
+              messageId: msgId,
+              filename: att.filename || `attachment-${attIdx + 1}`,
+              mimeType: att.contentType || 'application/octet-stream',
+              sizeBytes: att.size ?? att.content.length,
+              localPath: null,
+              contentId: att.cid ?? null,
+              remotePartId: String(attIdx),
+              isDownloaded: false
+            });
+          }
           added += 1;
         }
         ctx.accountsRepo.updateFolderCursor(folder.id, String(startUid));
@@ -312,6 +354,74 @@ export class ImapSmtpProvider implements ProviderAdapter {
     }
 
     return { added };
+  }
+
+  async downloadAttachment(
+    ctx: ProviderContext,
+    message: { remoteUid: string | null; folderId?: string },
+    attachment: Attachment
+  ): Promise<Buffer | null> {
+    const client = this.createImap(ctx);
+    if (!client || !message.remoteUid) return null;
+    const folder = message.folderId ? ctx.accountsRepo.getFolder(message.folderId) : null;
+    const mailbox = folder?.remoteId || 'INBOX';
+
+    await client.connect();
+    try {
+      const lock = await client.getMailboxLock(mailbox);
+      try {
+        for await (const fetched of client.fetch(message.remoteUid, { source: true }, { uid: true })) {
+          if (!fetched.source) continue;
+          const parsed = await simpleParser(fetched.source);
+          const byIdx =
+            attachment.remotePartId !== null && attachment.remotePartId !== undefined
+              ? parsed.attachments[Number(attachment.remotePartId)]
+              : undefined;
+          const match =
+            byIdx ??
+            parsed.attachments.find(
+              (a) =>
+                (attachment.contentId && a.cid === attachment.contentId) ||
+                a.filename === attachment.filename
+            );
+          if (match) return match.content;
+        }
+      } finally {
+        lock.release();
+      }
+    } finally {
+      await client.logout().catch(() => {});
+    }
+    return null;
+  }
+
+  startIdleWatcher(ctx: ProviderContext, onNewMail: () => void): () => void {
+    const client = this.createImap(ctx);
+    if (!client) return () => {};
+    let stopped = false;
+
+    // Attach error listener before connecting so dropped sockets never crash the main process
+    client.on('error', () => {
+      // Silent fallback to interval polling when IMAP IDLE socket drops
+    });
+
+    const run = async (): Promise<void> => {
+      try {
+        await client.connect();
+        await client.mailboxOpen('INBOX');
+        client.on('exists', () => {
+          if (!stopped) onNewMail();
+        });
+      } catch {
+        // Silent fallback to interval polling when IMAP IDLE drops
+      }
+    };
+    void run();
+
+    return () => {
+      stopped = true;
+      void client.logout().catch(() => {});
+    };
   }
 
   async sendMail(ctx: ProviderContext, input: SendMailInput): Promise<{ remoteId?: string }> {

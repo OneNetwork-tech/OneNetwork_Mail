@@ -1,6 +1,8 @@
 import type {
   Account,
   AccountInput,
+  AiDraftResult,
+  AiSummaryResult,
   AppSettings,
   Attachment,
   Calendar,
@@ -8,10 +10,16 @@ import type {
   ConnectionTestResult,
   ExpandedEventOccurrence,
   Folder,
+  FreeSlot,
+  MailRule,
+  MailRuleInput,
+  MeetingBriefResult,
+  MeetingPrepContext,
   RsvpStatus,
   SanitizedMessage,
   SaveDraftInput,
   SaveEventInput,
+  ScheduledSend,
   SenderSummary,
   SendMailInput,
   SyncConflictEvent,
@@ -35,20 +43,44 @@ export const IPC_CHANNELS = Object.freeze({
   MAIL_UPDATE_FLAGS: 'mail:updateFlags',
   MAIL_SNOOZE: 'mail:snooze',
   MAIL_SEND: 'mail:send',
+  MAIL_SCHEDULE_SEND: 'mail:scheduleSend',
+  MAIL_CANCEL_SCHEDULED: 'mail:cancelScheduled',
+  MAIL_LIST_SCHEDULED: 'mail:listScheduled',
+  MAIL_UNSUBSCRIBE: 'mail:unsubscribe',
   MAIL_SAVE_DRAFT: 'mail:saveDraft',
   MAIL_DELETE_DRAFT: 'mail:deleteDraft',
   MAIL_RSVP_INVITE: 'mail:rsvpInvite',
   MAIL_LOAD_OLDER: 'mail:loadOlder',
   MAIL_DOWNLOAD_ATTACHMENT: 'mail:downloadAttachment',
+  MAIL_OPEN_ATTACHMENT: 'mail:openAttachment',
+  MAIL_REVEAL_ATTACHMENT: 'mail:revealAttachment',
   MAIL_PICK_ATTACHMENTS: 'mail:pickAttachments',
+
+  RULES_LIST: 'rules:list',
+  RULES_SAVE: 'rules:save',
+  RULES_DELETE: 'rules:delete',
+  RULES_RUN_ALL: 'rules:runAll',
 
   CALENDAR_LIST: 'calendar:list',
   CALENDAR_SET_VISIBILITY: 'calendar:setVisibility',
   CALENDAR_LIST_EVENTS: 'calendar:listEvents',
   CALENDAR_SAVE_EVENT: 'calendar:saveEvent',
   CALENDAR_DELETE_EVENT: 'calendar:deleteEvent',
+  CALENDAR_SAVE_OCCURRENCE_EXCEPTION: 'calendar:saveOccurrenceException',
+  CALENDAR_DELETE_OCCURRENCE: 'calendar:deleteOccurrence',
+  CALENDAR_FREE_SLOTS: 'calendar:freeSlots',
+  CALENDAR_MEETING_PREP: 'calendar:meetingPrep',
   CALENDAR_IMPORT_ICS: 'calendar:importIcs',
   CALENDAR_EXPORT_ICS: 'calendar:exportIcs',
+
+  AI_SUMMARIZE_THREAD: 'ai:summarizeThread',
+  AI_DRAFT_REPLY: 'ai:draftReply',
+  AI_MEETING_BRIEF: 'ai:meetingBrief',
+
+  WINDOW_MINIMIZE: 'window:minimize',
+  WINDOW_TOGGLE_MAXIMIZE: 'window:toggleMaximize',
+  WINDOW_CLOSE: 'window:close',
+  WINDOW_IS_MAXIMIZED: 'window:isMaximized',
 
   SEARCH_UNIFIED: 'search:unified',
   SENDERS_LIST: 'senders:list',
@@ -77,6 +109,7 @@ export interface MessageFlagPatch {
   isRead?: boolean;
   isStarred?: boolean;
   isPinned?: boolean;
+  isFocused?: boolean;
   isArchived?: boolean;
   isTrashed?: boolean;
 }
@@ -94,20 +127,51 @@ export interface MeridianApi {
   updateThreadFlags(threadId: string, patch: MessageFlagPatch): Promise<void>;
   snoozeThread(threadId: string, untilIso: string | null): Promise<void>;
   sendMail(input: SendMailInput): Promise<{ messageId: string }>;
+  scheduleSend?(input: SendMailInput, sendAtIso: string): Promise<ScheduledSend>;
+  cancelScheduledSend?(scheduledId: string): Promise<{ cancelled: boolean }>;
+  listScheduledSends?(): Promise<ScheduledSend[]>;
+  unsubscribeMessage?(messageId: string): Promise<{ ok: boolean; method: 'post' | 'browser'; message: string }>;
   saveDraft(input: SaveDraftInput): Promise<{ draftId: string }>;
   deleteDraft(draftId: string): Promise<void>;
   rsvpInvite(messageId: string, status: RsvpStatus): Promise<{ eventId: string | null }>;
   loadOlderMessages(accountId: string, folderId: string): Promise<{ added: number }>;
   downloadAttachment(attachmentId: string): Promise<Attachment>;
+  openAttachment?(attachmentId: string): Promise<void>;
+  revealAttachment?(attachmentId: string): Promise<void>;
   pickAttachments(): Promise<Array<{ filename: string; path: string; sizeBytes: number }>>;
+
+  listRules?(): Promise<MailRule[]>;
+  saveRule?(input: MailRuleInput): Promise<MailRule>;
+  deleteRule?(ruleId: string): Promise<void>;
+  runRulesOnInbox?(): Promise<{ affected: number }>;
 
   listCalendars(accountId?: string): Promise<Calendar[]>;
   setCalendarVisibility(calendarId: string, isVisible: boolean): Promise<void>;
   listEventsInRange(rangeStartIso: string, rangeEndIso: string, accountIds?: string[]): Promise<ExpandedEventOccurrence[]>;
   saveEvent(input: SaveEventInput): Promise<CalendarEvent>;
   deleteEvent(eventId: string): Promise<void>;
+  saveOccurrenceException?(
+    masterEventId: string,
+    originalStartIso: string,
+    override: SaveEventInput
+  ): Promise<CalendarEvent>;
+  deleteOccurrence?(masterEventId: string, occurrenceStartIso: string): Promise<void>;
+  findFreeSlots?(options?: { days?: number; minDurationMinutes?: number }): Promise<{
+    slots: FreeSlot[];
+    formattedText: string;
+  }>;
+  getMeetingPrep?(attendeeEmails: string[]): Promise<MeetingPrepContext>;
   importIcs(accountId: string, calendarId: string, icsText?: string): Promise<{ imported: number }>;
   exportIcs(calendarId?: string): Promise<{ icsText: string; savedPath?: string }>;
+
+  summarizeThread?(threadId: string): Promise<AiSummaryResult>;
+  draftReply?(threadId: string, tone?: 'concise' | 'friendly' | 'formal'): Promise<AiDraftResult>;
+  generateMeetingBrief?(eventTitle: string, attendeeEmails: string[]): Promise<MeetingBriefResult>;
+
+  windowMinimize?(): Promise<void>;
+  windowToggleMaximize?(): Promise<boolean>;
+  windowClose?(): Promise<void>;
+  windowIsMaximized?(): Promise<boolean>;
 
   unifiedSearch(query: string, filters?: { accountIds?: string[] }): Promise<UnifiedSearchResults>;
   listSenders(query?: string): Promise<SenderSummary[]>;

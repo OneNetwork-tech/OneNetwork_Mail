@@ -77,6 +77,13 @@ function mapFolder(row: FolderRow): Folder {
   };
 }
 
+export function redactAccountForIpc(account: Account): Account {
+  return {
+    ...account,
+    credentialRef: null
+  };
+}
+
 export class AccountsRepo {
   constructor(private readonly db: DatabaseSync) {}
 
@@ -150,6 +157,29 @@ export class AccountsRepo {
     this.db
       .prepare('UPDATE accounts SET credential_ref = ? WHERE id = ?')
       .run(credentialRef, accountId);
+  }
+
+  getSyncDelta(accountId: string): Record<string, string> {
+    const row = this.db
+      .prepare('SELECT sync_delta_json FROM accounts WHERE id = ?')
+      .get(accountId) as unknown as { sync_delta_json?: string } | undefined;
+    if (!row?.sync_delta_json) return {};
+    try {
+      return JSON.parse(row.sync_delta_json) as Record<string, string>;
+    } catch {
+      return {};
+    }
+  }
+
+  setSyncDelta(accountId: string, patch: Record<string, string | undefined>): void {
+    const current = this.getSyncDelta(accountId);
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined) delete current[k];
+      else current[k] = v;
+    }
+    this.db
+      .prepare('UPDATE accounts SET sync_delta_json = ? WHERE id = ?')
+      .run(JSON.stringify(current), accountId);
   }
 
   updateSyncStatus(accountId: string, status: { lastSyncedAt?: string; lastError: string | null }): void {

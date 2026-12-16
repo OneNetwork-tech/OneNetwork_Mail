@@ -13,10 +13,17 @@ const DEFAULT_SETTINGS: AppSettings = {
   googleClientId: '',
   googleClientSecretConfigured: false,
   microsoftClientId: '',
-  microsoftTenant: 'common'
+  microsoftTenant: 'common',
+  startWithWindows: false,
+  undoSendSeconds: 10,
+  aiProvider: 'local',
+  aiModel: 'gemini-2.5-flash',
+  aiBaseUrl: '',
+  aiApiKeyConfigured: false
 };
 
 const GOOGLE_SECRET_KEY = 'googleClientSecretRef';
+const AI_KEY_SECRET_KEY = 'aiApiKeyRef';
 
 export class SettingsRepo {
   constructor(
@@ -47,6 +54,7 @@ export class SettingsRepo {
 
     const result: AppSettings = { ...DEFAULT_SETTINGS };
     let hasGoogleSecret = false;
+    let hasAiKey = false;
 
     for (const row of rows) {
       if (row.key === GOOGLE_SECRET_KEY) {
@@ -54,32 +62,47 @@ export class SettingsRepo {
         hasGoogleSecret = Boolean(val);
         continue;
       }
-      if (row.key in DEFAULT_SETTINGS && row.key !== 'googleClientSecretConfigured') {
+      if (row.key === AI_KEY_SECRET_KEY) {
+        const val = JSON.parse(row.value_json) as string | null;
+        hasAiKey = Boolean(val);
+        continue;
+      }
+      if (
+        row.key in DEFAULT_SETTINGS &&
+        row.key !== 'googleClientSecretConfigured' &&
+        row.key !== 'aiApiKeyConfigured'
+      ) {
         (result as unknown as Record<string, unknown>)[row.key] = JSON.parse(row.value_json);
       }
     }
 
     result.googleClientSecretConfigured = hasGoogleSecret;
+    result.aiApiKeyConfigured = hasAiKey;
     return result;
   }
 
   updateSettings(patch: UpdateSettingsInput): AppSettings {
     for (const [key, value] of Object.entries(patch)) {
       if (value === undefined) continue;
-      if (key === 'googleClientSecret') {
+      if (key === 'googleClientSecret' || key === 'aiApiKey') {
+        const storageKey = key === 'googleClientSecret' ? GOOGLE_SECRET_KEY : AI_KEY_SECRET_KEY;
         const secretStr = String(value).trim();
         if (!secretStr) {
-          this.setRaw(GOOGLE_SECRET_KEY, null);
+          this.setRaw(storageKey, null);
         } else {
           if (!this.credentialStore) {
-            throw new Error('CredentialStore required to encrypt Google Client Secret');
+            throw new Error(`CredentialStore required to encrypt ${key}`);
           }
           const encrypted = this.credentialStore.encryptString(secretStr);
-          this.setRaw(GOOGLE_SECRET_KEY, encrypted);
+          this.setRaw(storageKey, encrypted);
         }
         continue;
       }
-      if (key in DEFAULT_SETTINGS && key !== 'googleClientSecretConfigured') {
+      if (
+        key in DEFAULT_SETTINGS &&
+        key !== 'googleClientSecretConfigured' &&
+        key !== 'aiApiKeyConfigured'
+      ) {
         this.setRaw(key, value);
       }
     }
@@ -87,12 +110,27 @@ export class SettingsRepo {
     return this.getSettings();
   }
 
+  getAiApiKey(): string | null {
+    const raw = this.getRaw(AI_KEY_SECRET_KEY);
+    if (!raw) return null;
+    try {
+      const encrypted = JSON.parse(raw) as string | null;
+      if (!encrypted || !this.credentialStore) return null;
+      return this.credentialStore.decryptString(encrypted);
+    } catch {
+      return null;
+    }
+  }
+
   getGoogleClientSecret(): string | null {
     const raw = this.getRaw(GOOGLE_SECRET_KEY);
     if (!raw) return null;
-    const encrypted = JSON.parse(raw) as string | null;
-    if (!encrypted) return null;
-    if (!this.credentialStore) return null;
-    return this.credentialStore.decryptString(encrypted);
+    try {
+      const encrypted = JSON.parse(raw) as string | null;
+      if (!encrypted || !this.credentialStore) return null;
+      return this.credentialStore.decryptString(encrypted);
+    } catch {
+      return null;
+    }
   }
 }
