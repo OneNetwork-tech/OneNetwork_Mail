@@ -39,4 +39,19 @@ describe('sanitizeEmailHtml (Review Focus #2)', () => {
     expect(allowed.html).toContain('https://tracker.evil.com/pixel.gif');
     expect(allowed.html).toContain('https://tracker.evil.com/bg.png');
   });
+
+  it('blocks unquoted, whitespace-padded, entity-encoded, video poster trackers and strips fixed positioning', () => {
+    const tricky = `
+      <div style="position: fixed; inset: 0; z-index: 9999; background-image: url(&quot;https://tracker.evil.com/ent.png&quot;)">
+        <img src=https://tracker.evil.com/unquoted.gif />
+        <img src=" https://tracker.evil.com/padded.gif" />
+        <img src="&#104;ttps://tracker.evil.com/entity.gif" />
+        <video poster="https://tracker.evil.com/poster.jpg"></video>
+      </div>
+    `;
+    const res = sanitizeEmailHtml(tricky, { allowRemoteImages: false });
+    expect(res.blockedRemoteCount).toBeGreaterThanOrEqual(5);
+    expect(res.html).not.toContain('tracker.evil.com');
+    expect(res.html).not.toMatch(/position\s*:\s*fixed/i);
+  });
 });

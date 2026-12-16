@@ -49,13 +49,19 @@ export class MicrosoftProvider implements ProviderAdapter {
     const meRes = await this.fetchImpl('https://graph.microsoft.com/v1.0/me', {
       headers: { Authorization: `Bearer ${tokens.accessToken}` }
     });
+    if (!meRes.ok) {
+      throw new Error(`Failed to fetch Microsoft Graph profile (HTTP ${meRes.status})`);
+    }
     const me = (await meRes.json()) as {
       mail?: string;
       userPrincipalName?: string;
       displayName?: string;
     };
 
-    const email = me.mail || me.userPrincipalName || 'user@outlook.com';
+    const email = me.mail || me.userPrincipalName;
+    if (!email) {
+      throw new Error('Microsoft Graph profile did not return an email address.');
+    }
     return {
       tokens,
       email,
@@ -91,12 +97,17 @@ export class MicrosoftProvider implements ProviderAdapter {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString()
     });
-    const data = (await res.json()) as {
+    let data: {
       access_token?: string;
       refresh_token?: string;
       expires_in?: number;
       error?: string;
-    };
+    } = {};
+    try {
+      data = (await res.json()) as typeof data;
+    } catch {
+      // Non-JSON error body
+    }
 
     if (!res.ok || !data.access_token) {
       if (data.error === 'invalid_grant' || res.status === 400 || res.status === 401) {
@@ -340,8 +351,18 @@ export class MicrosoftProvider implements ProviderAdapter {
           ? 'tentativelyAccept'
           : 'decline';
 
-    await this.fetchImpl(
-      `https://graph.microsoft.com/v1.0/me/events/${encodeURIComponent(payload.uid)}/${action}`,
+    // Resolve Graph event ID by iCalUId first
+    const lookupRes = await this.fetchImpl(
+      `https://graph.microsoft.com/v1.0/me/events?$filter=${encodeURIComponent(`iCalUId eq '${payload.uid.replace(/'/g, "''")}'`)}&$select=id`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!lookupRes.ok) throw new Error(`Graph RSVP lookup failed (${lookupRes.status})`);
+    const lookupData = (await lookupRes.json()) as { value?: Array<{ id: string }> };
+    const graphId = lookupData.value?.[0]?.id;
+    if (!graphId) return;
+
+    const rsvpRes = await this.fetchImpl(
+      `https://graph.microsoft.com/v1.0/me/events/${encodeURIComponent(graphId)}/${action}`,
       {
         method: 'POST',
         headers: {
@@ -351,15 +372,60 @@ export class MicrosoftProvider implements ProviderAdapter {
         body: JSON.stringify({ sendResponse: true })
       }
     );
+    if (!rsvpRes.ok) throw new Error(`Graph RSVP action failed (${rsvpRes.status})`);
   }
 
   async applyOutboxMutation(mutation: OutboxMutation, ctx: ProviderContext): Promise<void> {
     const token = await this.ensureAccessToken(ctx);
+
+    if (mutation.entityType === 'mail' && mutation.action === 'flag_update') {
+      const threadId = String(mutation.payload.threadId ?? '');
+      const msgs = ctx.messagesRepo.getThreadMessages(threadId).filter((m) => Boolean(m.remoteUid));
+      for (const m of msgs) {
+        if (mutation.payload.isRead !== undefined || mutation.payload.isStarred !== undefined) {
+          const patchBody: Record<string, unknown> = {};
+          if (mutation.payload.isRead !== undefined) patchBody.isRead = mutation.payload.isRead;
+          if (mutation.payload.isStarred !== undefined) {
+            patchBody.flag = { flagStatus: mutation.payload.isStarred ? 'flagged' : 'notFlagged' };
+          }
+          const res = await this.fetchImpl(
+            `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(m.remoteUid!)}`,
+            {
+              method: 'PATCH',
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify(patchBody)
+            }
+          );
+          if (res.status === 401) throw new ReauthRequiredError();
+          if (!res.ok) throw new Error(`Graph message patch failed (${res.status})`);
+        }
+        if (mutation.payload.isArchived === true || mutation.payload.isTrashed === true) {
+          const dest = mutation.payload.isTrashed ? 'deleteditems' : 'archive';
+          const moveRes = await this.fetchImpl(
+            `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(m.remoteUid!)}/move`,
+            {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ destinationId: dest })
+            }
+          );
+          if (moveRes.status === 401) throw new ReauthRequiredError();
+          if (!moveRes.ok) throw new Error(`Graph message move failed (${moveRes.status})`);
+        }
+      }
+      return;
+    }
+
     if (mutation.entityType === 'event' && mutation.action === 'upsert_event') {
       const event = ctx.calendarsRepo.getEvent(String(mutation.payload.eventId ?? ''));
       if (!event) return;
-      await this.fetchImpl('https://graph.microsoft.com/v1.0/me/events', {
-        method: 'POST',
+      const isRemoteExisting = Boolean(event.remoteUid && !event.remoteUid.endsWith('@local'));
+      const url = isRemoteExisting
+        ? `https://graph.microsoft.com/v1.0/me/events/${encodeURIComponent(event.remoteUid!)}`
+        : 'https://graph.microsoft.com/v1.0/me/events';
+
+      const res = await this.fetchImpl(url, {
+        method: isRemoteExisting ? 'PATCH' : 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           subject: event.title,
@@ -370,6 +436,25 @@ export class MicrosoftProvider implements ProviderAdapter {
           isAllDay: event.isAllDay
         })
       });
+      if (res.status === 401) throw new ReauthRequiredError();
+      if (!res.ok) throw new Error(`Graph event save failed (${res.status})`);
+      const saved = (await res.json()) as { id?: string; changeKey?: string };
+      if (saved.id) {
+        ctx.calendarsRepo.upsertEvent({
+          ...event,
+          remoteUid: saved.id,
+          etag: saved.changeKey ?? event.etag
+        });
+      }
+    } else if (mutation.entityType === 'event' && mutation.action === 'delete_event') {
+      const remoteUid = String(mutation.payload.remoteUid ?? '');
+      if (!remoteUid || remoteUid.endsWith('@local')) return;
+      const res = await this.fetchImpl(
+        `https://graph.microsoft.com/v1.0/me/events/${encodeURIComponent(remoteUid)}`,
+        { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (res.status === 401) throw new ReauthRequiredError();
+      if (!res.ok && res.status !== 404) throw new Error(`Graph event delete failed (${res.status})`);
     } else if (mutation.entityType === 'rsvp' && mutation.action === 'rsvp_reply') {
       await this.rsvpInvite(ctx, mutation.payload as Parameters<MicrosoftProvider['rsvpInvite']>[1]);
     }

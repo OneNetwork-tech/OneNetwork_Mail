@@ -11,21 +11,20 @@ interface TimeGridProps {
   onEventClick: (event: ExpandedEventOccurrence) => void;
 }
 
-const HOURS = Array.from({ length: 18 }, (_, i) => i + 6); // 6 AM -> 11 PM
-const HOUR_HEIGHT = 56;
+const HOURS = Array.from({ length: 24 }, (_, i) => i); // Full 24h day (00:00 -> 23:00)
+const HOUR_HEIGHT = 52;
 
 function parseLocalDate(str: string): Date {
   const [y, m, d] = str.split('-').map(Number);
   return new Date(y, (m || 1) - 1, d || 1);
 }
 
-function sameLocalDay(iso: string, day: Date): boolean {
-  const d = new Date(iso);
-  return (
-    d.getFullYear() === day.getFullYear() &&
-    d.getMonth() === day.getMonth() &&
-    d.getDate() === day.getDate()
-  );
+function eventOverlapsLocalDay(startIso: string, endIso: string, day: Date): boolean {
+  const dayStart = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, 0, 0, 0).getTime();
+  const dayEnd = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 23, 59, 59, 999).getTime();
+  const s = new Date(startIso).getTime();
+  const e = new Date(endIso).getTime();
+  return s <= dayEnd && e >= dayStart;
 }
 
 function formatHour(hour: number): string {
@@ -81,7 +80,7 @@ function layoutDayEvents(dayEvents: ExpandedEventOccurrence[]): Array<{
       lanes[lane] = endMin;
     }
 
-    const topPx = Math.max(0, ((startMin - 6 * 60) / 60) * HOUR_HEIGHT);
+    const topPx = Math.max(0, (startMin / 60) * HOUR_HEIGHT);
     const heightPx = Math.max(26, ((endMin - startMin) / 60) * HOUR_HEIGHT);
     return { event, lane, startMin, endMin, topPx, heightPx };
   });
@@ -188,7 +187,7 @@ export function TimeGrid({
         </div>
         <div className="grid flex-1 grid-cols-7 grid-rows-6 divide-x divide-y overflow-hidden">
           {cells.map((day) => {
-            const dayEvents = events.filter((e) => sameLocalDay(e.startAt, day));
+            const dayEvents = events.filter((e) => eventOverlapsLocalDay(e.startAt, e.endAt, day));
             const isCurrentMonth = day.getMonth() === anchor.getMonth();
             const isToday = day.toDateString() === now.toDateString();
 
@@ -248,7 +247,7 @@ export function TimeGrid({
   // Day / Work Week / Week hourly timeline
   const columns = buildColumns(anchorDate, mode);
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
-  const nowTopPx = ((nowMinutes - 6 * 60) / 60) * HOUR_HEIGHT;
+  const nowTopPx = (nowMinutes / 60) * HOUR_HEIGHT;
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
@@ -261,7 +260,7 @@ export function TimeGrid({
         >
           {columns.map((day) => {
             const isToday = day.toDateString() === now.toDateString();
-            const allDay = events.filter((e) => e.isAllDay && sameLocalDay(e.startAt, day));
+            const allDay = events.filter((e) => e.isAllDay && eventOverlapsLocalDay(e.startAt, e.endAt, day));
             return (
               <div key={day.toISOString()} className="px-2 py-2 text-center">
                 <div className="text-[11px] font-medium uppercase text-slate-400">
@@ -318,7 +317,7 @@ export function TimeGrid({
           >
             {columns.map((day) => {
               const isToday = day.toDateString() === now.toDateString();
-              const dayEvents = events.filter((e) => sameLocalDay(e.startAt, day));
+              const dayEvents = events.filter((e) => eventOverlapsLocalDay(e.startAt, e.endAt, day));
               const positioned = layoutDayEvents(dayEvents);
 
               return (

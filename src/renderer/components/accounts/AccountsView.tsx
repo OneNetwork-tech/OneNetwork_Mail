@@ -119,6 +119,12 @@ export function AccountsView(): React.ReactElement {
       setIcsFeedUrl('');
       setTestResult(null);
       pushToast({ tone: 'success', title: 'Account connected and queued for sync' });
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: 'Failed to save account',
+        detail: err instanceof Error ? err.message : String(err)
+      });
     } finally {
       setBusy(false);
     }
@@ -227,6 +233,20 @@ export function AccountsView(): React.ReactElement {
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">
+                  {acc.lastError === 'REAUTH_REQUIRED' &&
+                    (acc.providerType === 'google_oauth' || acc.providerType === 'microsoft_oauth') && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleOAuth(
+                            acc.providerType === 'google_oauth' ? 'google' : 'microsoft'
+                          )
+                        }
+                        className="rounded-lg bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/30"
+                      >
+                        Re-authenticate
+                      </button>
+                    )}
                   <button
                     type="button"
                     title="Sync now"
@@ -412,7 +432,7 @@ export function AccountsView(): React.ReactElement {
             </div>
 
             {(mode === 'both' || mode === 'mail_only') && (
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-5">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-6">
                 <div className="md:col-span-2">
                   <label htmlFor="imap-host" className="mb-1 block font-medium text-slate-400">
                     IMAP Host
@@ -448,6 +468,19 @@ export function AccountsView(): React.ReactElement {
                     type="text"
                     value={smtpHost}
                     onChange={(e) => setSmtpHost(e.target.value)}
+                    className="h-9 w-full rounded-lg border px-3 outline-none"
+                    style={{ backgroundColor: 'var(--bg-app)' }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="smtp-port" className="mb-1 block font-medium text-slate-400">
+                    SMTP Port
+                  </label>
+                  <input
+                    id="smtp-port"
+                    type="number"
+                    value={smtpPort}
+                    onChange={(e) => setSmtpPort(Number(e.target.value))}
                     className="h-9 w-full rounded-lg border px-3 outline-none"
                     style={{ backgroundColor: 'var(--bg-app)' }}
                   />

@@ -41,6 +41,7 @@ export async function runOAuthLoopbackFlow(config: OAuthFlowConfig): Promise<OAu
       settled = true;
       if (timer) clearTimeout(timer);
       server.close(() => fn());
+      server.closeAllConnections?.();
     };
 
     const server = createServer((req, res) => {
@@ -50,7 +51,15 @@ export async function runOAuthLoopbackFlow(config: OAuthFlowConfig): Promise<OAu
         return;
       }
 
-      const url = new URL(req.url, 'http://127.0.0.1');
+      let url: URL;
+      try {
+        url = new URL(req.url, 'http://127.0.0.1');
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Malformed request URL');
+        return;
+      }
+
       if (url.pathname !== '/callback') {
         res.statusCode = 404;
         res.end('Not found');
@@ -82,11 +91,6 @@ export async function runOAuthLoopbackFlow(config: OAuthFlowConfig): Promise<OAu
         return;
       }
 
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(
-        '<html><body style="font-family:system-ui;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0"><div style="text-align:center"><h2>Meridian Connected</h2><p>You can close this browser tab and return to Meridian.</p></div></body></html>'
-      );
-
       const addr = server.address() as AddressInfo;
       const redirectUri = `http://127.0.0.1:${addr.port}/callback`;
 
@@ -107,29 +111,54 @@ export async function runOAuthLoopbackFlow(config: OAuthFlowConfig): Promise<OAu
         body: body.toString()
       })
         .then(async (tokenRes) => {
-          const data = (await tokenRes.json()) as {
+          let data: {
             access_token?: string;
             refresh_token?: string;
             expires_in?: number;
             scope?: string;
             error?: string;
             error_description?: string;
-          };
-
-          if (!tokenRes.ok || !data.access_token) {
-            throw new Error(data.error_description || data.error || 'OAuth token exchange failed');
+          } = {};
+          try {
+            data = (await tokenRes.json()) as typeof data;
+          } catch {
+            // Non-JSON error body
           }
 
-          const tokens: OAuthTokens = {
-            accessToken: data.access_token,
-            refreshToken: data.refresh_token,
-            expiresAt: Date.now() + (data.expires_in ?? 3600) * 1000,
-            scope: data.scope
-          };
-          cleanupAnd(() => resolve(tokens));
+          if (!tokenRes.ok || !data.access_token) {
+            const errMsg =
+              data.error_description || data.error || `OAuth token exchange failed (HTTP ${tokenRes.status})`;
+            res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end(`<h2>Sign-in failed</h2><p>${errMsg}</p>`, () => {
+              cleanupAnd(() => reject(new Error(errMsg)));
+            });
+            return;
+          }
+
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(
+            '<html><body style="font-family:system-ui;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0"><div style="text-align:center"><h2>Meridian Connected</h2><p>You can close this browser tab and return to Meridian.</p></div></body></html>',
+            () => {
+              const tokens: OAuthTokens = {
+                accessToken: data.access_token!,
+                refreshToken: data.refresh_token,
+                expiresAt: Date.now() + (data.expires_in ?? 3600) * 1000,
+                scope: data.scope
+              };
+              cleanupAnd(() => resolve(tokens));
+            }
+          );
         })
         .catch((err) => {
-          cleanupAnd(() => reject(err instanceof Error ? err : new Error(String(err))));
+          const errorObj = err instanceof Error ? err : new Error(String(err));
+          if (!res.headersSent) {
+            res.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end('<h2>Sign-in failed during token exchange.</h2>', () => {
+              cleanupAnd(() => reject(errorObj));
+            });
+          } else {
+            cleanupAnd(() => reject(errorObj));
+          }
         });
     });
 

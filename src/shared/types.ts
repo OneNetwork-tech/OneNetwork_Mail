@@ -208,6 +208,8 @@ export interface CalendarEvent {
   meetingUrl: string | null;
   startAt: string;
   endAt: string;
+  baseStartAt?: string;
+  baseEndAt?: string;
   isAllDay: boolean;
   timezone: string;
   rrule: string | null;
@@ -233,6 +235,8 @@ export interface ExpandedEventOccurrence {
   meetingUrl: string | null;
   startAt: string;
   endAt: string;
+  baseStartAt?: string;
+  baseEndAt?: string;
   isAllDay: boolean;
   isRecurring: boolean;
   rrule: string | null;
@@ -390,6 +394,8 @@ export interface ParsedIcsEvent {
   meetingUrl: string | null;
   startAt: string;
   endAt: string;
+  baseStartAt?: string;
+  baseEndAt?: string;
   isAllDay: boolean;
   rrule: string | null;
   organizerEmail: string | null;

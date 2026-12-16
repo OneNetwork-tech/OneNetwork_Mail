@@ -175,4 +175,40 @@ describe('Demo workspace seeder and SyncManager', () => {
     manager.tickSnoozesAndReminders('2026-12-16T09:33:00.000Z');
     expect(notifications.length).toBe(countAfterFirst);
   });
+
+  it('propagates in-memory refreshed secrets from syncMail to syncCalendar in the same syncAccount run', async () => {
+    seedDemoWorkspace({ accountsRepo, messagesRepo, calendarsRepo });
+    const account = accountsRepo.listAccounts()[0];
+    let calendarSawToken: string | undefined;
+
+    const adapter: ProviderAdapter = {
+      syncMail: async (ctx) => {
+        ctx.updateSecrets({
+          oauthTokens: { accessToken: 'fresh-access-token', expiresAt: Date.now() + 3600_000 }
+        });
+        return { added: 0 };
+      },
+      syncCalendar: async (ctx) => {
+        calendarSawToken = ctx.secrets.oauthTokens?.accessToken;
+        return { added: 0 };
+      }
+    };
+
+    const manager = new SyncManager({
+      accountsRepo,
+      messagesRepo,
+      calendarsRepo,
+      outboxRepo,
+      settingsRepo,
+      resolveAdapter: () => adapter,
+      onConflict: () => {},
+      onNotify: () => {},
+      onStatus: () => {},
+      onMailUpdated: () => {},
+      onCalendarUpdated: () => {}
+    });
+
+    await manager.syncAccount(account.id);
+    expect(calendarSawToken).toBe('fresh-access-token');
+  });
 });

@@ -180,9 +180,39 @@ export class CalDavProvider implements ProviderAdapter {
     });
 
     if (res.status === 412) {
+      let serverEvent = fallbackServerEvent;
+      try {
+        const getRes = await this.fetchImpl(objectUrl, {
+          method: 'GET',
+          headers: { Authorization: authHeader }
+        });
+        if (getRes.ok) {
+          const remoteIcs = await getRes.text();
+          const parsed = parseIcsEvents(remoteIcs)[0];
+          if (parsed) {
+            serverEvent = {
+              ...fallbackServerEvent,
+              etag: getRes.headers.get('etag') ?? fallbackServerEvent.etag,
+              title: parsed.title,
+              description: parsed.description,
+              location: parsed.location,
+              meetingUrl: parsed.meetingUrl,
+              startAt: parsed.startAt,
+              endAt: parsed.endAt,
+              isAllDay: parsed.isAllDay,
+              rrule: parsed.rrule,
+              attendees: parsed.attendees,
+              updatedAt: new Date().toISOString()
+            };
+          }
+        }
+      } catch {
+        // Fallback to last known event if server GET fails
+      }
+
       throw new EtagConflictError(
         'This calendar event was updated on the server while you were editing. Server version restored.',
-        fallbackServerEvent
+        serverEvent
       );
     }
 
@@ -221,10 +251,13 @@ export class CalDavProvider implements ProviderAdapter {
       const calendarRemoteId = String(mutation.payload.calendarRemoteId ?? '');
       if (!remoteUid || !calendarRemoteId) return;
       const baseUrl = calendarRemoteId.endsWith('/') ? calendarRemoteId : `${calendarRemoteId}/`;
-      await this.fetchImpl(`${baseUrl}${encodeURIComponent(remoteUid)}.ics`, {
+      const delRes = await this.fetchImpl(`${baseUrl}${encodeURIComponent(remoteUid)}.ics`, {
         method: 'DELETE',
         headers: { Authorization: authHeader }
       });
+      if (!delRes.ok && delRes.status !== 404) {
+        throw new Error(`CalDAV DELETE failed with HTTP ${delRes.status}`);
+      }
     }
   }
 }

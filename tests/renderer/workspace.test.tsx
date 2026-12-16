@@ -55,6 +55,13 @@ describe('Search, Command Palette, Keyboard Shortcuts, Accounts, Senders & Setti
     await waitFor(() => {
       expect(api.updateThreadFlags).toHaveBeenCalledWith('t-1', { isArchived: true });
     });
+
+    // Must NOT archive/trash threads when activeView is calendar or settings
+    (api.updateThreadFlags as ReturnType<typeof import('vitest').vi.fn>).mockClear();
+    useAppStore.getState().setActiveView('calendar');
+    fireEvent.keyDown(document.body, { key: 'e' });
+    fireEvent.keyDown(document.body, { key: '#' });
+    expect(api.updateThreadFlags).not.toHaveBeenCalled();
   });
 
   it('searches across emails and calendar events in UnifiedSearchModal', async () => {

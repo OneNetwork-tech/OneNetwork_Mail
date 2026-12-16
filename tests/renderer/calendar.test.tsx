@@ -74,4 +74,36 @@ describe('Unified Calendar, Event Editor, and Mail Composer (Task 7)', () => {
       })
     );
   });
+
+  it('prevents saving invalid end<start dates and disables editing on readOnly calendars', async () => {
+    const api = installMockMeridian({
+      listCalendars: async () => [
+        {
+          id: 'cal-ro',
+          accountId: 'acc-work',
+          remoteId: 'feed',
+          name: 'Holiday Feed',
+          color: '#06b6d4',
+          isVisible: true,
+          isPrimary: false,
+          readOnly: true,
+          ctag: null
+        }
+      ]
+    });
+    await useAppStore.getState().bootstrap();
+    useAppStore.getState().openEventEditor({
+      id: 'ev-ro',
+      accountId: 'acc-work',
+      calendarId: 'cal-ro',
+      title: 'Read-only Holiday',
+      startAt: '2026-12-25T10:00:00.000Z',
+      endAt: '2026-12-25T09:00:00.000Z'
+    });
+
+    render(<EventEditorModal />);
+    expect(screen.getByRole('button', { name: /save event/i })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /delete/i })).toBeNull();
+    expect(api.saveEvent).not.toHaveBeenCalled();
+  });
 });

@@ -106,7 +106,11 @@ export function useKeyboardShortcuts(): void {
         return;
       }
 
-      // Thread navigation & triage shortcuts
+      // Thread navigation & triage shortcuts ONLY apply in Mail or Split views
+      if (store.activeView !== 'mail' && store.activeView !== 'split') {
+        return;
+      }
+
       const { threads, activeThreadId, activeMessages } = store;
       const currentIdx = threads.findIndex((t) => t.threadId === activeThreadId);
 

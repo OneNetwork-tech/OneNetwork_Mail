@@ -149,15 +149,18 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
           (url) => shell.openExternal(url)
         );
         const credRef = deps.credentialStore.encryptBundle({ oauthTokens: result.tokens });
+        const existing = deps.accountsRepo.findByEmailAndProvider(result.email, 'google_oauth');
         const acc = deps.accountsRepo.upsertAccount({
-          name: options?.name || result.name,
+          id: existing?.id,
+          name: options?.name || existing?.name || result.name,
           email: result.email,
           providerType: 'google_oauth',
           capabilities: { mail: true, calendar: true },
-          color: options?.color || '#10b981',
+          color: options?.color || existing?.color || '#10b981',
           config: { oauthProvider: 'google' },
           credentialRef: credRef
         });
+        deps.accountsRepo.updateSyncStatus(acc.id, { lastError: null });
         void deps.syncManager.syncAccount(acc.id);
         return acc;
       }
@@ -172,15 +175,18 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
         (url) => shell.openExternal(url)
       );
       const credRef = deps.credentialStore.encryptBundle({ oauthTokens: result.tokens });
+      const existing = deps.accountsRepo.findByEmailAndProvider(result.email, 'microsoft_oauth');
       const acc = deps.accountsRepo.upsertAccount({
-        name: options?.name || result.name,
+        id: existing?.id,
+        name: options?.name || existing?.name || result.name,
         email: result.email,
         providerType: 'microsoft_oauth',
         capabilities: { mail: true, calendar: true },
-        color: options?.color || '#6366f1',
+        color: options?.color || existing?.color || '#6366f1',
         config: { oauthProvider: 'microsoft', microsoftTenant: tenant },
         credentialRef: credRef
       });
+      deps.accountsRepo.updateSyncStatus(acc.id, { lastError: null });
       void deps.syncManager.syncAccount(acc.id);
       return acc;
     }
@@ -269,22 +275,22 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
         const secrets = account.credentialRef
           ? deps.credentialStore.decryptBundle(account.credentialRef)
           : {};
-        await adapter.sendMail(
-          {
-            account,
-            secrets,
-            accountsRepo: deps.accountsRepo,
-            messagesRepo: deps.messagesRepo,
-            calendarsRepo: deps.calendarsRepo,
-            settingsRepo: deps.settingsRepo,
-            updateSecrets: (bundle) =>
-              deps.accountsRepo.updateCredentialRef(
-                account.id,
-                deps.credentialStore.encryptBundle(bundle)
-              )
-          },
-          input
-        );
+        const sendCtx = {
+          account,
+          secrets,
+          accountsRepo: deps.accountsRepo,
+          messagesRepo: deps.messagesRepo,
+          calendarsRepo: deps.calendarsRepo,
+          settingsRepo: deps.settingsRepo,
+          updateSecrets: (bundle: typeof secrets) => {
+            sendCtx.secrets = bundle;
+            deps.accountsRepo.updateCredentialRef(
+              account.id,
+              deps.credentialStore.encryptBundle(bundle)
+            );
+          }
+        };
+        await adapter.sendMail(sendCtx, input);
       }
     }
 
@@ -429,11 +435,12 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     if (!att) throw new Error('Attachment not found');
     const dir = join(app.getPath('userData'), 'attachments');
     mkdirSync(dir, { recursive: true });
-    const targetPath = att.localPath || join(dir, `${att.id}-${att.filename}`);
+    const safeFilename = basename(att.filename).replace(/[^a-zA-Z0-9._-]/g, '_') || 'attachment.bin';
+    const targetPath = att.localPath || join(dir, `${att.id}-${safeFilename}`);
     if (!att.isDownloaded) {
       writeFileSync(
         targetPath,
-        `Meridian cached attachment placeholder for ${att.filename} (${att.mimeType})`,
+        `Meridian cached attachment metadata for ${safeFilename} (${att.mimeType}, ${att.sizeBytes} bytes)`,
         'utf8'
       );
     }
@@ -541,8 +548,10 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
       }
 
       const parsed = parseIcsEvents(content);
+      const acc = deps.accountsRepo.getAccount(accountId);
+      const cal = deps.calendarsRepo.getCalendar(calendarId);
       for (const ev of parsed) {
-        deps.calendarsRepo.upsertEventByRemoteUid(accountId, calendarId, ev.uid, {
+        const saved = deps.calendarsRepo.upsertEventByRemoteUid(accountId, calendarId, ev.uid, {
           etag: null,
           title: ev.title,
           description: ev.description,
@@ -560,9 +569,19 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
           sourceMessageId: null,
           updatedAt: new Date().toISOString()
         });
+        if (acc && cal && !cal.readOnly && acc.providerType !== 'demo' && acc.providerType !== 'ics_feed') {
+          deps.outboxRepo.enqueue({
+            accountId: acc.id,
+            entityType: 'event',
+            action: 'upsert_event',
+            payload: { eventId: saved.id, title: saved.title, startAt: saved.startAt, endAt: saved.endAt }
+          });
+        }
       }
-
-      if (parsed.length > 0) deps.notifyCalendarUpdated();
+      if (parsed.length > 0) {
+        void deps.syncManager.processOutbox();
+        deps.notifyCalendarUpdated();
+      }
       return { imported: parsed.length };
     }
   );
@@ -603,6 +622,9 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   ipcMain.handle(IPC_CHANNELS.SETTINGS_UPDATE, (_e, patch: UpdateSettingsInput) => {
     const updated = deps.settingsRepo.updateSettings(patch);
     deps.onSettingsChanged(updated.closeToTray);
+    if (patch.syncIntervalMinutes !== undefined) {
+      deps.syncManager.start();
+    }
     return updated;
   });
 

@@ -33,6 +33,30 @@ describe('icsService', () => {
     expect(parseIcsEvents('this is not valid ics data at all')).toEqual([]);
   });
 
+  it('preserves valid sibling VEVENTs when one VEVENT in the feed is malformed', () => {
+    const mixedFeed = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:bad-event',
+      'DTSTART:INVALID_DATE_VALUE',
+      'SUMMARY:Broken Event',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:good-event',
+      'DTSTART:20261218T100000Z',
+      'DTEND:20261218T110000Z',
+      'SUMMARY:Valid Sibling Event',
+      'END:VEVENT',
+      'END:VCALENDAR'
+    ].join('\r\n');
+
+    const parsed = parseIcsEvents(mixedFeed);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].uid).toBe('good-event');
+    expect(parsed[0].title).toBe('Valid Sibling Event');
+  });
+
   it('builds a valid RFC 5546 iTIP METHOD:REPLY and exports round-trippable ICS', () => {
     const reply = buildItipReplyIcs({
       uid: 'design-review-2026@acme.io',

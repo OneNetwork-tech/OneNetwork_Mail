@@ -84,6 +84,33 @@ describe('recurrence expansion and conflict detection (Review Focus #3)', () => 
     expect(safe[0].eventId).toBe('ev-bad-rrule');
   });
 
+  it('does not hang on old-dtstart high-frequency or impossible RRULEs', () => {
+    const oldMinutely = makeEvent({
+      id: 'ev-old-minutely',
+      startAt: '2025-01-01T00:00:00.000Z',
+      endAt: '2025-01-01T00:01:00.000Z',
+      rrule: 'FREQ=MINUTELY'
+    });
+    const impossible = makeEvent({
+      id: 'ev-impossible',
+      startAt: '2025-01-01T00:00:00.000Z',
+      endAt: '2025-01-01T01:00:00.000Z',
+      rrule: 'FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30'
+    });
+
+    const t0 = Date.now();
+    const res = expandEventsInRange(
+      [oldMinutely, impossible],
+      '2026-12-16T00:00:00.000Z',
+      '2026-12-23T00:00:00.000Z',
+      metaLookup,
+      50
+    );
+    const elapsedMs = Date.now() - t0;
+    expect(elapsedMs).toBeLessThan(1000);
+    expect(res.length).toBeLessThanOrEqual(50);
+  });
+
   it('detects cross-account overlaps while ignoring cancelled and all-day events', () => {
     const events = [
       makeEvent({

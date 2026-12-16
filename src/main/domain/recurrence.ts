@@ -1,4 +1,4 @@
-import { rrulestr } from 'rrule';
+import ICAL from 'ical.js';
 import type { CalendarEvent, ExpandedEventOccurrence } from '../../shared/types';
 
 export interface CalendarMetaLookup {
@@ -10,6 +10,7 @@ export interface CalendarMetaLookup {
 }
 
 const DEFAULT_MAX_OCCURRENCES = 200;
+const MAX_RAW_ITERATIONS = 5000;
 
 function toOccurrence(
   event: CalendarEvent,
@@ -33,6 +34,8 @@ function toOccurrence(
     meetingUrl: event.meetingUrl,
     startAt: startIso,
     endAt: endIso,
+    baseStartAt: event.startAt,
+    baseEndAt: event.endAt,
     isAllDay: event.isAllDay,
     isRecurring: Boolean(event.rrule),
     rrule: event.rrule,
@@ -44,6 +47,38 @@ function toOccurrence(
     conflictCount: 0,
     conflictingEventIds: []
   };
+}
+
+const DAYS_IN_MONTH_MAX: Record<number, number> = {
+  1: 31,
+  2: 29,
+  3: 31,
+  4: 30,
+  5: 31,
+  6: 30,
+  7: 31,
+  8: 31,
+  9: 30,
+  10: 31,
+  11: 30,
+  12: 31
+};
+
+function hasImpossibleMonthDay(recur: ICAL.Recur): boolean {
+  const parts = recur.parts as Record<string, number[] | undefined>;
+  const months = parts.BYMONTH;
+  const monthDays = parts.BYMONTHDAY;
+  if (!months?.length || !monthDays?.length) return false;
+  // Every combination of BYMONTH and BYMONTHDAY must have at least one valid calendar day
+  for (const m of months) {
+    const maxDay = DAYS_IN_MONTH_MAX[m];
+    if (!maxDay) continue;
+    for (const d of monthDays) {
+      if (d > 0 && d <= maxDay) return false;
+      if (d < 0 && Math.abs(d) <= maxDay) return false;
+    }
+  }
+  return true;
 }
 
 export function expandEventsInRange(
@@ -85,23 +120,49 @@ export function expandEventsInRange(
 
     try {
       const normalizedRule = event.rrule.replace(/^RRULE:/i, '').trim();
-      const rule = rrulestr(normalizedRule, { dtstart: evStart });
-      const searchStart = new Date(rangeStartMs - durationMs);
-      let count = 0;
+      const recur = ICAL.Recur.fromString(normalizedRule);
 
-      const dates = rule.between(searchStart, rangeEnd, true, () => {
-        count += 1;
-        return count <= maxOccurrencesPerEvent;
-      });
+      if (hasImpossibleMonthDay(recur)) {
+        continue;
+      }
 
-      const capped = dates.slice(0, maxOccurrencesPerEvent);
-      for (let i = 0; i < capped.length; i += 1) {
-        const occStart = capped[i];
-        const occEnd = new Date(occStart.getTime() + durationMs);
-        if (occStart.getTime() <= rangeEndMs && occEnd.getTime() >= rangeStartMs) {
+      // Guard adversarial sub-hourly frequencies (SECONDLY/MINUTELY) when far in the past
+      const freq = String(recur.freq || '').toUpperCase();
+      if (freq === 'SECONDLY') {
+        continue;
+      }
+      let effectiveStart = evStart;
+      if (freq === 'MINUTELY' && !recur.count && evStartMs < rangeStartMs - 86_400_000) {
+        effectiveStart = new Date(rangeStartMs - durationMs);
+      }
+
+      const dtStart = ICAL.Time.fromJSDate(effectiveStart, true);
+      const iterator = recur.iterator(dtStart);
+
+      let emitted = 0;
+      let rawSteps = 0;
+
+      while (rawSteps < MAX_RAW_ITERATIONS && emitted < maxOccurrencesPerEvent) {
+        rawSteps += 1;
+        const nextTime = iterator.next();
+        if (!nextTime) break;
+
+        const occStart = nextTime.toJSDate();
+        const occStartMs = occStart.getTime();
+        if (occStartMs > rangeEndMs) break;
+
+        const occEndMs = occStartMs + durationMs;
+        if (occEndMs >= rangeStartMs && occStartMs <= rangeEndMs) {
           results.push(
-            toOccurrence(event, occStart.toISOString(), occEnd.toISOString(), i, metaLookup)
+            toOccurrence(
+              event,
+              occStart.toISOString(),
+              new Date(occEndMs).toISOString(),
+              emitted,
+              metaLookup
+            )
           );
+          emitted += 1;
         }
       }
     } catch {

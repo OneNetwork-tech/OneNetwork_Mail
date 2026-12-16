@@ -38,6 +38,7 @@ interface MessageRow {
   is_trashed: number;
   is_draft: number;
   snoozed_until: string | null;
+  woken_at: string | null;
   has_attachments: number;
   ics_payload: string | null;
   ics_rsvp_status: string | null;
@@ -195,10 +196,17 @@ export class MessagesRepo {
       grouped.set(row.thread_id, list);
     }
 
-    const summaries: ThreadSummary[] = [];
+    const summaries: Array<ThreadSummary & { _sortKey: string }> = [];
     for (const [threadId, msgs] of grouped.entries()) {
       msgs.sort((a, b) => a.date.localeCompare(b.date));
       const latest = msgs[msgs.length - 1];
+      const sortKey = msgs.reduce(
+        (max, m) => {
+          const candidate = m.woken_at && m.woken_at > m.date ? m.woken_at : m.date;
+          return candidate > max ? candidate : max;
+        },
+        latest.date
+      );
       const seenEmails = new Set<string>();
       const participants: EmailAddress[] = [];
       for (const m of msgs) {
@@ -229,15 +237,16 @@ export class MessagesRepo {
         snoozedUntil: latest.snoozed_until,
         hasAttachments: msgs.some((m) => m.has_attachments === 1),
         hasInvite: msgs.some((m) => Boolean(m.ics_payload)),
-        latestMessageId: latest.id
+        latestMessageId: latest.id,
+        _sortKey: sortKey
       });
     }
 
     summaries.sort((a, b) => {
       if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-      return b.latestDate.localeCompare(a.latestDate);
+      return b._sortKey.localeCompare(a._sortKey);
     });
-    return summaries;
+    return summaries.map(({ _sortKey: _ignored, ...rest }) => rest);
   }
 
   listThreads(query: ThreadListQuery): ThreadSummary[] {
@@ -401,7 +410,7 @@ export class MessagesRepo {
 
     this.db
       .prepare(
-        'UPDATE messages SET snoozed_until = NULL, is_read = 0, date = ? WHERE snoozed_until IS NOT NULL AND snoozed_until <= ?'
+        'UPDATE messages SET snoozed_until = NULL, is_read = 0, woken_at = ? WHERE snoozed_until IS NOT NULL AND snoozed_until <= ?'
       )
       .run(nowIso, nowIso);
 

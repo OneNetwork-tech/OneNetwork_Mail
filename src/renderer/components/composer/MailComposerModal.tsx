@@ -95,6 +95,12 @@ export function MailComposerModal(): React.ReactElement | null {
         draftId,
         attachments: attachments.map((a) => ({ filename: a.filename, path: a.path }))
       });
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: 'Failed to send email',
+        detail: err instanceof Error ? err.message : String(err)
+      });
     } finally {
       setSending(false);
     }

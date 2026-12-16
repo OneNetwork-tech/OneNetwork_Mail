@@ -23,10 +23,13 @@ export function App(): React.ReactElement {
   const activeView = useAppStore((s) => s.activeView);
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const agendaRailOpen = useAppStore((s) => s.agendaRailOpen);
+  const accounts = useAppStore((s) => s.accounts);
+  const setActiveView = useAppStore((s) => s.setActiveView);
   const conflicts = useAppStore((s) => s.conflicts);
   const dismissConflict = useAppStore((s) => s.dismissConflict);
   const toasts = useAppStore((s) => s.toasts);
   const dismissToast = useAppStore((s) => s.dismissToast);
+  const reauthAccounts = accounts.filter((a) => a.lastError === 'REAUTH_REQUIRED');
 
   useKeyboardShortcuts();
 
@@ -36,7 +39,12 @@ export function App(): React.ReactElement {
     if (!api) return;
 
     const unsubs = [
-      api.onSyncStatus((status) => useAppStore.setState({ syncStatus: status })),
+      api.onSyncStatus((status) => {
+        useAppStore.setState({ syncStatus: status });
+        if (status.state === 'reauth_required' || status.state === 'error' || status.state === 'idle') {
+          void api.listAccounts().then((fresh) => useAppStore.setState({ accounts: fresh }));
+        }
+      }),
       api.onSyncConflict((conflict) =>
         useAppStore.setState((s) => ({ conflicts: [...s.conflicts, conflict] }))
       ),
@@ -61,6 +69,25 @@ export function App(): React.ReactElement {
       <ActivityRail />
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar />
+
+        {/* OAuth Re-authentication Banner */}
+        {reauthAccounts.length > 0 && (
+          <div className="flex items-center justify-between gap-3 border-b bg-amber-500/15 px-4 py-2 text-xs text-amber-300">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>
+                Session expired for {reauthAccounts.map((a) => a.email).join(', ')} — sign in again to resume syncing.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveView('accounts')}
+              className="rounded-md bg-amber-500/25 px-2.5 py-1 font-semibold hover:bg-amber-500/35"
+            >
+              Re-authenticate
+            </button>
+          </div>
+        )}
 
         {/* Server-Wins ETag Conflict Notice Banner */}
         {conflicts.length > 0 && (

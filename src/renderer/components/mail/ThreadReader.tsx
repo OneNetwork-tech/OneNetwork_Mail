@@ -86,6 +86,12 @@ export function ThreadReader(): React.ReactElement {
         inReplyToThreadId: latest.threadId
       });
       setQuickReplyText('');
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: 'Failed to send reply',
+        detail: err instanceof Error ? err.message : String(err)
+      });
     } finally {
       setSendingQuickReply(false);
     }
@@ -218,8 +224,11 @@ export function ThreadReader(): React.ReactElement {
       {/* Messages Stack */}
       <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
         {activeMessages.map((msg) => {
-          const safeHtml = DOMPurify.sanitize(msg.sanitizedHtml || msg.bodyHtml, {
-            USE_PROFILES: { html: true }
+          // Never fall back to raw unsanitized msg.bodyHtml when sanitizedHtml is empty
+          const rawSafe = msg.sanitizedHtml ?? '';
+          const safeHtml = DOMPurify.sanitize(rawSafe, {
+            USE_PROFILES: { html: true },
+            FORBID_TAGS: ['style', 'form', 'iframe', 'object', 'embed', 'video', 'audio']
           });
 
           return (

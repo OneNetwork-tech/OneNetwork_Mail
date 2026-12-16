@@ -73,6 +73,7 @@ export function runMigrations(db: DatabaseSync): void {
       is_trashed INTEGER NOT NULL DEFAULT 0,
       is_draft INTEGER NOT NULL DEFAULT 0,
       snoozed_until TEXT,
+      woken_at TEXT,
       has_attachments INTEGER NOT NULL DEFAULT 0,
       ics_payload TEXT,
       ics_rsvp_status TEXT,
@@ -212,4 +213,10 @@ export function runMigrations(db: DatabaseSync): void {
       value_json TEXT NOT NULL
     );
   `);
+
+  // Idempotent column migration for existing databases
+  const cols = db.prepare('PRAGMA table_info(messages)').all() as unknown as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === 'woken_at')) {
+    db.exec('ALTER TABLE messages ADD COLUMN woken_at TEXT');
+  }
 }

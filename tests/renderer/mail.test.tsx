@@ -52,4 +52,50 @@ describe('Unified Mail view (Task 6)', () => {
     expect(editorDraft?.title).toContain('Q1 Roadmap Kickoff Invite');
     expect(editorDraft?.sourceMessageId).toBe('m-1');
   });
+
+  it('never falls back to raw unsanitized bodyHtml when sanitizedHtml is empty', async () => {
+    installMockMeridian({
+      getThread: async () => [
+        {
+          id: 'm-empty',
+          accountId: 'acc-work',
+          folderId: 'f-w-in',
+          remoteUid: null,
+          messageIdHeader: null,
+          threadId: 't-empty',
+          subject: 'Form-only tracker',
+          fromName: 'Tracker',
+          fromEmail: 'track@evil.com',
+          to: [],
+          cc: [],
+          bcc: [],
+          snippet: '',
+          bodyText: '',
+          bodyHtml: '<img src="https://evil.com/leak.gif" alt="LEAKED_PIXEL" />',
+          sanitizedHtml: '',
+          blockedRemoteCount: 1,
+          senderTrusted: false,
+          attachments: [],
+          date: '2026-12-16T09:00:00.000Z',
+          isRead: true,
+          isStarred: false,
+          isPinned: false,
+          isFocused: true,
+          isArchived: false,
+          isTrashed: false,
+          isDraft: false,
+          snoozedUntil: null,
+          hasAttachments: false,
+          icsPayload: null,
+          icsRsvpStatus: null,
+          createdAt: '2026-12-16T09:00:00.000Z'
+        }
+      ]
+    });
+    await useAppStore.getState().bootstrap();
+    await useAppStore.getState().selectThread('t-empty');
+
+    render(<ThreadReader />);
+    expect(screen.queryByAltText('LEAKED_PIXEL')).toBeNull();
+  });
 });

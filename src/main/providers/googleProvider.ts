@@ -19,6 +19,60 @@ const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/calendar'
 ];
 
+interface GmailMimePart {
+  mimeType?: string;
+  filename?: string;
+  body?: { data?: string; attachmentId?: string; size?: number };
+  parts?: GmailMimePart[];
+}
+
+function extractGmailMimeParts(root?: GmailMimePart): {
+  htmlData?: string;
+  textData?: string;
+  icsData?: string;
+  attachments: Array<{ filename: string; mimeType: string; sizeBytes: number }>;
+} {
+  let htmlData: string | undefined;
+  let textData: string | undefined;
+  let icsData: string | undefined;
+  const attachments: Array<{ filename: string; mimeType: string; sizeBytes: number }> = [];
+
+  const walk = (part?: GmailMimePart): void => {
+    if (!part) return;
+    const mime = (part.mimeType ?? '').toLowerCase();
+    if (part.filename && part.filename.trim().length > 0) {
+      attachments.push({
+        filename: part.filename,
+        mimeType: part.mimeType || 'application/octet-stream',
+        sizeBytes: part.body?.size ?? 0
+      });
+    }
+    if (mime === 'text/html' && part.body?.data && !htmlData) {
+      htmlData = part.body.data;
+    } else if (mime === 'text/plain' && part.body?.data && !textData) {
+      textData = part.body.data;
+    } else if ((mime === 'text/calendar' || mime === 'application/ics') && part.body?.data && !icsData) {
+      icsData = part.body.data;
+    }
+    for (const child of part.parts ?? []) {
+      walk(child);
+    }
+  };
+
+  walk(root);
+  return { htmlData, textData, icsData, attachments };
+}
+
+function parseGoogleDate(dateObj?: { dateTime?: string; date?: string }): string | null {
+  if (!dateObj) return null;
+  if (dateObj.dateTime) return new Date(dateObj.dateTime).toISOString();
+  if (dateObj.date) {
+    const [y, m, d] = dateObj.date.split('-').map(Number);
+    return new Date(y, (m || 1) - 1, d || 1, 0, 0, 0, 0).toISOString();
+  }
+  return null;
+}
+
 export class GoogleProvider implements ProviderAdapter {
   constructor(private readonly fetchImpl: typeof fetch = fetch) {}
 
@@ -41,11 +95,17 @@ export class GoogleProvider implements ProviderAdapter {
     const userRes = await this.fetchImpl('https://www.googleapis.com/oauth2/v2/userinfo', {
       headers: { Authorization: `Bearer ${tokens.accessToken}` }
     });
+    if (!userRes.ok) {
+      throw new Error(`Failed to fetch Google user profile (HTTP ${userRes.status})`);
+    }
     const profile = (await userRes.json()) as { email?: string; name?: string };
+    if (!profile.email) {
+      throw new Error('Google profile response did not include an email address.');
+    }
     return {
       tokens,
-      email: profile.email || 'gmail-user@gmail.com',
-      name: profile.name || profile.email || 'Google Account'
+      email: profile.email,
+      name: profile.name || profile.email
     };
   }
 
@@ -78,11 +138,12 @@ export class GoogleProvider implements ProviderAdapter {
       body: body.toString()
     });
 
-    const data = (await res.json()) as {
-      access_token?: string;
-      expires_in?: number;
-      error?: string;
-    };
+    let data: { access_token?: string; expires_in?: number; error?: string } = {};
+    try {
+      data = (await res.json()) as typeof data;
+    } catch {
+      // Non-JSON response
+    }
 
     if (!res.ok || !data.access_token) {
       if (data.error === 'invalid_grant' || res.status === 400 || res.status === 401) {
@@ -149,11 +210,7 @@ export class GoogleProvider implements ProviderAdapter {
         snippet?: string;
         labelIds?: string[];
         internalDate?: string;
-        payload?: {
-          headers?: Array<{ name: string; value: string }>;
-          body?: { data?: string };
-          parts?: Array<{ mimeType?: string; body?: { data?: string } }>;
-        };
+        payload?: GmailMimePart & { headers?: Array<{ name: string; value: string }> };
       };
 
       const headers: Record<string, string> = {};
@@ -166,14 +223,16 @@ export class GoogleProvider implements ProviderAdapter {
       const fromEmail = emailMatch ? emailMatch[1] : fromHeader.trim();
       const fromName = emailMatch ? fromHeader.replace(/<[^>]+>/, '').replace(/"/g, '').trim() : fromEmail;
 
-      const htmlPart = raw.payload?.parts?.find((p) => p.mimeType === 'text/html')?.body?.data;
-      const textPart =
-        raw.payload?.parts?.find((p) => p.mimeType === 'text/plain')?.body?.data ??
-        raw.payload?.body?.data;
-      const bodyText = textPart ? Buffer.from(textPart, 'base64url').toString('utf8') : raw.snippet ?? '';
-      const bodyHtml = htmlPart
-        ? Buffer.from(htmlPart, 'base64url').toString('utf8')
+      const extracted = extractGmailMimeParts(raw.payload);
+      const bodyText = extracted.textData
+        ? Buffer.from(extracted.textData, 'base64url').toString('utf8')
+        : raw.snippet ?? '';
+      const bodyHtml = extracted.htmlData
+        ? Buffer.from(extracted.htmlData, 'base64url').toString('utf8')
         : `<p>${bodyText}</p>`;
+      const icsPayload = extracted.icsData
+        ? Buffer.from(extracted.icsData, 'base64url').toString('utf8')
+        : null;
 
       const labels = new Set(raw.labelIds ?? []);
       const isFocused = classifyFocused({
@@ -186,8 +245,9 @@ export class GoogleProvider implements ProviderAdapter {
         fromEmail
       });
 
+      const msgId = randomUUID();
       ctx.messagesRepo.upsertMessage({
-        id: randomUUID(),
+        id: msgId,
         accountId: ctx.account.id,
         folderId: inbox.id,
         remoteUid: raw.id,
@@ -211,11 +271,25 @@ export class GoogleProvider implements ProviderAdapter {
         isTrashed: labels.has('TRASH'),
         isDraft: labels.has('DRAFT'),
         snoozedUntil: null,
-        hasAttachments: false,
-        icsPayload: null,
-        icsRsvpStatus: null,
+        hasAttachments: extracted.attachments.length > 0,
+        icsPayload,
+        icsRsvpStatus: icsPayload ? 'needs_action' : null,
         createdAt: new Date().toISOString()
       });
+
+      for (const att of extracted.attachments) {
+        ctx.messagesRepo.upsertAttachment({
+          id: randomUUID(),
+          messageId: msgId,
+          filename: att.filename,
+          mimeType: att.mimeType,
+          sizeBytes: att.sizeBytes,
+          localPath: null,
+          contentId: null,
+          isDownloaded: false
+        });
+      }
+
       added += 1;
     }
 
@@ -276,8 +350,8 @@ export class GoogleProvider implements ProviderAdapter {
       };
 
       for (const item of evData.items ?? []) {
-        const startAt = item.start?.dateTime ?? (item.start?.date ? `${item.start.date}T00:00:00.000Z` : null);
-        const endAt = item.end?.dateTime ?? (item.end?.date ? `${item.end.date}T00:00:00.000Z` : null);
+        const startAt = parseGoogleDate(item.start);
+        const endAt = parseGoogleDate(item.end);
         if (!startAt || !endAt) continue;
 
         ctx.calendarsRepo.upsertEventByRemoteUid(ctx.account.id, cal.id, item.id, {
@@ -286,8 +360,8 @@ export class GoogleProvider implements ProviderAdapter {
           description: item.description ?? '',
           location: item.location ?? '',
           meetingUrl: item.hangoutLink ?? null,
-          startAt: new Date(startAt).toISOString(),
-          endAt: new Date(endAt).toISOString(),
+          startAt,
+          endAt,
           isAllDay: Boolean(item.start?.date && !item.start?.dateTime),
           timezone: item.start?.timeZone ?? 'UTC',
           rrule: item.recurrence?.find((r) => r.startsWith('RRULE:')) ?? null,
@@ -367,12 +441,12 @@ export class GoogleProvider implements ProviderAdapter {
       `https://www.googleapis.com/calendar/v3/calendars/primary/events?iCalUID=${encodeURIComponent(payload.uid)}`,
       { headers: { Authorization: `Bearer ${token}` } }
     );
-    if (!lookup.ok) return;
+    if (!lookup.ok) throw new Error(`Google Calendar RSVP lookup failed (${lookup.status})`);
     const data = (await lookup.json()) as { items?: Array<{ id: string }> };
     const remoteEventId = data.items?.[0]?.id;
     if (!remoteEventId) return;
 
-    await this.fetchImpl(
+    const patchRes = await this.fetchImpl(
       `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(remoteEventId)}`,
       {
         method: 'PATCH',
@@ -385,10 +459,38 @@ export class GoogleProvider implements ProviderAdapter {
         })
       }
     );
+    if (!patchRes.ok) throw new Error(`Google Calendar RSVP patch failed (${patchRes.status})`);
   }
 
   async applyOutboxMutation(mutation: OutboxMutation, ctx: ProviderContext): Promise<void> {
     const token = await this.ensureAccessToken(ctx);
+
+    if (mutation.entityType === 'mail' && mutation.action === 'flag_update') {
+      const threadId = String(mutation.payload.threadId ?? '');
+      const addLabelIds: string[] = [];
+      const removeLabelIds: string[] = [];
+      if (mutation.payload.isRead === true) removeLabelIds.push('UNREAD');
+      if (mutation.payload.isRead === false) addLabelIds.push('UNREAD');
+      if (mutation.payload.isStarred === true) addLabelIds.push('STARRED');
+      if (mutation.payload.isStarred === false) removeLabelIds.push('STARRED');
+      if (mutation.payload.isArchived === true) removeLabelIds.push('INBOX');
+      if (mutation.payload.isTrashed === true) addLabelIds.push('TRASH');
+
+      if (threadId && (addLabelIds.length > 0 || removeLabelIds.length > 0)) {
+        const res = await this.fetchImpl(
+          `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(threadId)}/modify`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ addLabelIds, removeLabelIds })
+          }
+        );
+        if (res.status === 401) throw new ReauthRequiredError();
+        if (!res.ok) throw new Error(`Gmail thread modify failed (${res.status})`);
+      }
+      return;
+    }
+
     if (mutation.entityType === 'event' && mutation.action === 'upsert_event') {
       const event = ctx.calendarsRepo.getEvent(String(mutation.payload.eventId ?? ''));
       const cal = event ? ctx.calendarsRepo.getCalendar(event.calendarId) : null;
@@ -401,14 +503,39 @@ export class GoogleProvider implements ProviderAdapter {
         start: event.isAllDay ? { date: event.startAt.slice(0, 10) } : { dateTime: event.startAt },
         end: event.isAllDay ? { date: event.endAt.slice(0, 10) } : { dateTime: event.endAt }
       };
-      await this.fetchImpl(
-        `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(cal.remoteId)}/events`,
-        {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
-        }
+
+      const isRemoteExisting = Boolean(event.remoteUid && !event.remoteUid.endsWith('@local'));
+      const url = isRemoteExisting
+        ? `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(cal.remoteId)}/events/${encodeURIComponent(event.remoteUid!)}`
+        : `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(cal.remoteId)}/events`;
+
+      const res = await this.fetchImpl(url, {
+        method: isRemoteExisting ? 'PATCH' : 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      if (res.status === 401) throw new ReauthRequiredError();
+      if (!res.ok) throw new Error(`Google Calendar event save failed (${res.status})`);
+      const savedRemote = (await res.json()) as { id?: string; etag?: string };
+      if (savedRemote.id) {
+        ctx.calendarsRepo.upsertEvent({
+          ...event,
+          remoteUid: savedRemote.id,
+          etag: savedRemote.etag ?? event.etag
+        });
+      }
+    } else if (mutation.entityType === 'event' && mutation.action === 'delete_event') {
+      const remoteUid = String(mutation.payload.remoteUid ?? '');
+      const calendarRemoteId = String(mutation.payload.calendarRemoteId ?? 'primary');
+      if (!remoteUid || remoteUid.endsWith('@local')) return;
+      const res = await this.fetchImpl(
+        `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarRemoteId)}/events/${encodeURIComponent(remoteUid)}`,
+        { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } }
       );
+      if (res.status === 401) throw new ReauthRequiredError();
+      if (!res.ok && res.status !== 404 && res.status !== 410) {
+        throw new Error(`Google Calendar event delete failed (${res.status})`);
+      }
     } else if (mutation.entityType === 'rsvp' && mutation.action === 'rsvp_reply') {
       await this.rsvpInvite(ctx, mutation.payload as Parameters<GoogleProvider['rsvpInvite']>[1]);
     }

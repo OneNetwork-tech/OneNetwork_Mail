@@ -38,14 +38,17 @@ export function EventEditorModal(): React.ReactElement | null {
   const [rrule, setRrule] = useState('');
   const [attendeesStr, setAttendeesStr] = useState('');
   const [reminderMinutes, setReminderMinutes] = useState<number>(15);
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!draft) return;
+    setValidationError(null);
     setTitle(draft.title ?? '');
+    const allCals = useAppStore.getState().calendars;
     const defaultCal =
       draft.calendarId ||
-      calendars.find((c) => !c.readOnly && c.isPrimary)?.id ||
-      calendars[0]?.id ||
+      allCals.find((c) => !c.readOnly && c.isPrimary)?.id ||
+      allCals[0]?.id ||
       '';
     setCalendarId(defaultCal);
     setStartStr(toLocalDateTimeInput(draft.startAt));
@@ -57,16 +60,30 @@ export function EventEditorModal(): React.ReactElement | null {
     setRrule(draft.rrule ?? '');
     setAttendeesStr((draft.attendees ?? []).map((a) => a.email).join(', '));
     setReminderMinutes(draft.reminderMinutes ?? 15);
-  }, [draft, calendars]);
+  }, [draft]);
 
   if (!draft) return null;
 
   const writableCalendars = calendars.filter((c) => !c.readOnly);
   const selectedCal = calendars.find((c) => c.id === calendarId);
+  const isReadOnly = Boolean(selectedCal?.readOnly);
 
   const handleSubmit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
-    if (!title.trim() || !selectedCal) return;
+    if (isReadOnly || !title.trim() || !selectedCal) return;
+
+    const startDate = new Date(startStr);
+    const endDate = new Date(endStr);
+    if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) {
+      setValidationError('Please enter valid start and end dates.');
+      return;
+    }
+    if (endDate.getTime() < startDate.getTime()) {
+      setValidationError('End time must be after start time.');
+      return;
+    }
+    setValidationError(null);
+
     const attendees = attendeesStr
       .split(',')
       .map((s) => s.trim())
@@ -81,8 +98,8 @@ export function EventEditorModal(): React.ReactElement | null {
       description,
       location,
       meetingUrl: meetingUrl.trim() || null,
-      startAt: new Date(startStr).toISOString(),
-      endAt: new Date(endStr).toISOString(),
+      startAt: startDate.toISOString(),
+      endAt: endDate.toISOString(),
       isAllDay,
       rrule: rrule || null,
       attendees,
@@ -311,8 +328,20 @@ export function EventEditorModal(): React.ReactElement | null {
             </div>
           )}
 
+          {isReadOnly && (
+            <div className="rounded-lg bg-amber-500/15 px-3 py-2 text-amber-300">
+              This event belongs to a read-only calendar and cannot be edited.
+            </div>
+          )}
+
+          {validationError && (
+            <div className="rounded-lg bg-rose-500/15 px-3 py-2 text-rose-400">
+              {validationError}
+            </div>
+          )}
+
           <div className="flex items-center justify-between border-t pt-3">
-            {draft.id ? (
+            {draft.id && !isReadOnly ? (
               <button
                 type="button"
                 onClick={() => void deleteEvent(draft.id!)}
@@ -335,7 +364,8 @@ export function EventEditorModal(): React.ReactElement | null {
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-indigo-600 px-4 py-1.5 font-semibold text-white hover:bg-indigo-500"
+                disabled={isReadOnly}
+                className="rounded-lg bg-indigo-600 px-4 py-1.5 font-semibold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Save Event
               </button>

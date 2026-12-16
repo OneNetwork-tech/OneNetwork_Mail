@@ -75,7 +75,7 @@ export class SyncManager {
       }
     }
 
-    return {
+    const ctx: ProviderContext = {
       account,
       secrets,
       accountsRepo: this.deps.accountsRepo,
@@ -83,11 +83,13 @@ export class SyncManager {
       calendarsRepo: this.deps.calendarsRepo,
       settingsRepo: this.deps.settingsRepo,
       updateSecrets: (updatedBundle) => {
+        ctx.secrets = updatedBundle;
         if (!this.deps.credentialStore) return;
         const encrypted = this.deps.credentialStore.encryptBundle(updatedBundle);
         this.deps.accountsRepo.updateCredentialRef(account.id, encrypted);
       }
     };
+    return ctx;
   }
 
   async syncAll(): Promise<void> {
@@ -97,9 +99,13 @@ export class SyncManager {
     for (const account of accounts) {
       await this.syncAccount(account.id);
     }
+    const refreshed = this.deps.accountsRepo.listAccounts();
+    const hasReauth = refreshed.some((a) => a.lastError === 'REAUTH_REQUIRED');
+    const firstError = refreshed.find((a) => a.lastError)?.lastError;
     this.deps.onStatus({
       accountId: 'all',
-      state: 'idle',
+      state: hasReauth ? 'reauth_required' : firstError ? 'error' : 'idle',
+      message: firstError ?? undefined,
       lastSyncedAt: new Date().toISOString()
     });
   }

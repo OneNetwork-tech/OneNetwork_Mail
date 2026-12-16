@@ -24,6 +24,35 @@ const BLOCKED_TAGS = [
   'style'
 ];
 
+const BLANK_PIXEL =
+  'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&#x([0-9a-f]+);?/gi, (_m, hex: string) =>
+      String.fromCodePoint(parseInt(hex, 16))
+    )
+    .replace(/&#(\d+);?/g, (_m, dec: string) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/gi, '&');
+}
+
+function isRemoteUrl(rawVal: string): boolean {
+  const decoded = decodeHtmlEntities(rawVal).trim();
+  return /^(?:https?:)?\/\//i.test(decoded);
+}
+
+function isDangerousScheme(rawVal: string): boolean {
+  const decoded = decodeHtmlEntities(rawVal).replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+  return (
+    decoded.startsWith('javascript:') ||
+    decoded.startsWith('vbscript:') ||
+    decoded.startsWith('data:text/html')
+  );
+}
+
 export function sanitizeEmailHtml(rawHtml: string, options: SanitizeOptions): SanitizeResult {
   if (!rawHtml) {
     return { html: '', blockedRemoteCount: 0 };
@@ -32,23 +61,65 @@ export function sanitizeEmailHtml(rawHtml: string, options: SanitizeOptions): Sa
   let html = rawHtml;
   let blockedRemoteCount = 0;
 
-  // 1. Strip dangerous tags and their contents
-  for (const tag of BLOCKED_TAGS) {
-    const paired = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, 'gi');
-    const selfClosing = new RegExp(`<${tag}\\b[^>]*\\/?>`, 'gi');
-    html = html.replace(paired, '').replace(selfClosing, '');
+  // 1. Repeatedly strip dangerous tags until stable (prevents nested <sc<script></script>ript>)
+  let prev = '';
+  let passes = 0;
+  while (prev !== html && passes < 5) {
+    prev = html;
+    passes += 1;
+    for (const tag of BLOCKED_TAGS) {
+      const paired = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, 'gi');
+      const selfClosing = new RegExp(`<${tag}\\b[^>]*\\/?>`, 'gi');
+      html = html.replace(paired, '').replace(selfClosing, '');
+    }
   }
 
-  // 2. Strip inline event handler attributes (onclick, onerror, onload, etc.)
+  // 2. Strip inline event handler attributes (quoted or unquoted)
   html = html.replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
 
-  // 3. Neutralize javascript:, vbscript:, and data:text/html URLs in href/src/action
+  // 3. Neutralize javascript:, vbscript:, and data:text/html URLs (including entity-encoded/unquoted)
   html = html.replace(
-    /\b(href|src|action|xlink:href)\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^']*')/gi,
-    '$1="#"'
+    /\b(href|src|action|xlink:href|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+    (full, attr: string, dq?: string, sq?: string, uq?: string) => {
+      const value = dq ?? sq ?? uq ?? '';
+      if (isDangerousScheme(value)) {
+        return `${attr}="#"`;
+      }
+      return full;
+    }
   );
 
-  // 4. Enforce rel="noopener noreferrer" target="_blank" on links
+  // 4. Strip UI-redressing fixed/sticky CSS positioning from inline style attributes
+  html = html.replace(
+    /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi,
+    (_full, dq?: string, sq?: string) => {
+      const rawStyle = dq ?? sq ?? '';
+      const decodedStyle = decodeHtmlEntities(rawStyle);
+      let safeStyle = decodedStyle.replace(
+        /position\s*:\s*(?:fixed|sticky)\s*(!important)?/gi,
+        'position: static'
+      );
+
+      if (!options.allowRemoteImages) {
+        safeStyle = safeStyle.replace(
+          /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]+))\s*\)/gi,
+          (urlMatch, uDq?: string, uSq?: string, uBare?: string) => {
+            const candidate = uDq ?? uSq ?? uBare ?? '';
+            if (isRemoteUrl(candidate)) {
+              blockedRemoteCount += 1;
+              return 'none';
+            }
+            return urlMatch;
+          }
+        );
+      }
+
+      const escaped = safeStyle.replace(/"/g, '&quot;');
+      return `style="${escaped}"`;
+    }
+  );
+
+  // 5. Enforce rel="noopener noreferrer" target="_blank" on links
   html = html.replace(/<a\b([^>]*)>/gi, (_match, attrs: string) => {
     const cleanAttrs = attrs
       .replace(/\s+target\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
@@ -56,41 +127,31 @@ export function sanitizeEmailHtml(rawHtml: string, options: SanitizeOptions): Sa
     return `<a${cleanAttrs} target="_blank" rel="noopener noreferrer">`;
   });
 
-  // 5. Block remote images & remote CSS url() trackers unless allowed
+  // 6. Block remote images, video/audio posters, srcset, and legacy background attributes
   if (!options.allowRemoteImages) {
-    // Block <img src="http(s)://..."> and protocol-relative //..., preserve cid: and data:image/*
     html = html.replace(
-      /(<img\b[^>]*?)\bsrc\s*=\s*(?:"((?:https?:)?\/\/[^"]+)"|'((?:https?:)?\/\/[^']+)')/gi,
-      (_match, prefix: string) => {
-        blockedRemoteCount += 1;
-        return `${prefix}data-blocked-remote="true" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"`;
+      /\b(src|poster|background)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+      (full, attr: string, dq?: string, sq?: string, uq?: string) => {
+        const value = dq ?? sq ?? uq ?? '';
+        if (isRemoteUrl(value)) {
+          blockedRemoteCount += 1;
+          return attr.toLowerCase() === 'src'
+            ? `data-blocked-remote="true" src="${BLANK_PIXEL}"`
+            : `data-blocked-${attr.toLowerCase()}="true"`;
+        }
+        return full;
       }
     );
 
-    // Block <img srcset="http(s)://...">
     html = html.replace(
-      /\bsrcset\s*=\s*(?:"[^"]*https?:\/\/[^"]*"|'[^']*https?:\/\/[^']*')/gi,
-      () => {
-        blockedRemoteCount += 1;
-        return 'data-blocked-srcset="true"';
-      }
-    );
-
-    // Block inline CSS url(https://...) / url(http://...) / url(//...)
-    html = html.replace(
-      /url\(\s*(?:"(?:https?:)?\/\/[^"]+"|'(?:https?:)?\/\/[^']+'|(?:https?:)?\/\/[^)\s]+)\s*\)/gi,
-      () => {
-        blockedRemoteCount += 1;
-        return 'none';
-      }
-    );
-
-    // Block legacy background="https://..." attribute
-    html = html.replace(
-      /\bbackground\s*=\s*(?:"(?:https?:)?\/\/[^"]+"|'(?:https?:)?\/\/[^']+')/gi,
-      () => {
-        blockedRemoteCount += 1;
-        return 'data-blocked-bg="true"';
+      /\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+      (full, dq?: string, sq?: string, uq?: string) => {
+        const value = decodeHtmlEntities(dq ?? sq ?? uq ?? '');
+        if (/(?:https?:)?\/\//i.test(value)) {
+          blockedRemoteCount += 1;
+          return 'data-blocked-srcset="true"';
+        }
+        return full;
       }
     );
   }

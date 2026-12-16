@@ -77,49 +77,56 @@ export function parseIcsEvents(icsText: string): ParsedIcsEvent[] {
 
     const parsed: ParsedIcsEvent[] = [];
     for (const vevent of vevents) {
-      const event = new ICAL.Event(vevent);
-      if (!event.startDate) continue;
+      try {
+        const event = new ICAL.Event(vevent);
+        if (!event.startDate) continue;
 
-      const startJs = event.startDate.toJSDate();
-      const endJs = event.endDate
-        ? event.endDate.toJSDate()
-        : new Date(startJs.getTime() + 60 * 60 * 1000);
+        const startJs = event.startDate.toJSDate();
+        if (Number.isNaN(startJs.getTime())) continue;
+        const endJs = event.endDate
+          ? event.endDate.toJSDate()
+          : new Date(startJs.getTime() + 60 * 60 * 1000);
+        if (Number.isNaN(endJs.getTime())) continue;
 
-      const organizerProp = vevent.getFirstProperty('organizer');
-      const organizerEmail = organizerProp
-        ? stripMailto(String(organizerProp.getFirstValue() ?? ''))
-        : null;
-      const organizerName = organizerProp
-        ? (organizerProp.getParameter('cn') as string | undefined) ?? null
-        : null;
+        const organizerProp = vevent.getFirstProperty('organizer');
+        const organizerEmail = organizerProp
+          ? stripMailto(String(organizerProp.getFirstValue() ?? ''))
+          : null;
+        const organizerName = organizerProp
+          ? (organizerProp.getParameter('cn') as string | undefined) ?? null
+          : null;
 
-      const attendees: EventAttendee[] = vevent.getAllProperties('attendee').map((prop) => ({
-        email: stripMailto(String(prop.getFirstValue() ?? '')),
-        name: (prop.getParameter('cn') as string | undefined) ?? undefined,
-        status: mapPartstat(prop.getParameter('partstat') as string | undefined)
-      }));
+        const attendees: EventAttendee[] = vevent.getAllProperties('attendee').map((prop) => ({
+          email: stripMailto(String(prop.getFirstValue() ?? '')),
+          name: (prop.getParameter('cn') as string | undefined) ?? undefined,
+          status: mapPartstat(prop.getParameter('partstat') as string | undefined)
+        }));
 
-      const rruleProp = vevent.getFirstPropertyValue('rrule');
-      const rrule = rruleProp ? String(rruleProp) : null;
-      const location = event.location ?? '';
-      const description = event.description ?? '';
+        const rruleProp = vevent.getFirstPropertyValue('rrule');
+        const rrule = rruleProp ? String(rruleProp) : null;
+        const location = event.location ?? '';
+        const description = event.description ?? '';
 
-      parsed.push({
-        uid: event.uid || `ics-${startJs.getTime()}`,
-        sequence: Number(vevent.getFirstPropertyValue('sequence') ?? 0) || 0,
-        title: event.summary || '(Untitled Event)',
-        description,
-        location,
-        meetingUrl: extractMeetingUrl(location, description),
-        startAt: startJs.toISOString(),
-        endAt: endJs.toISOString(),
-        isAllDay: Boolean(event.startDate.isDate),
-        rrule,
-        organizerEmail,
-        organizerName,
-        attendees,
-        method
-      });
+        parsed.push({
+          uid: event.uid || `ics-${startJs.getTime()}`,
+          sequence: Number(vevent.getFirstPropertyValue('sequence') ?? 0) || 0,
+          title: event.summary || '(Untitled Event)',
+          description,
+          location,
+          meetingUrl: extractMeetingUrl(location, description),
+          startAt: startJs.toISOString(),
+          endAt: endJs.toISOString(),
+          isAllDay: Boolean(event.startDate.isDate),
+          rrule,
+          organizerEmail,
+          organizerName,
+          attendees,
+          method
+        });
+      } catch {
+        // Skip individual malformed VEVENT without dropping valid siblings
+        continue;
+      }
     }
 
     return parsed;

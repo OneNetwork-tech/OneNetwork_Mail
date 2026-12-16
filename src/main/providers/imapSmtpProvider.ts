@@ -433,6 +433,17 @@ export class ImapSmtpProvider implements ProviderAdapter {
             } else if (mutation.payload.isStarred === false) {
               await client.messageFlagsRemove(msg.remoteUid, ['\\Flagged'], { uid: true });
             }
+            if (mutation.payload.isTrashed === true) {
+              const trashFolder = ctx.accountsRepo.getFolderByRole(ctx.account.id, 'trash');
+              if (trashFolder && trashFolder.remoteId !== folder.remoteId) {
+                await client.messageMove(msg.remoteUid, trashFolder.remoteId, { uid: true });
+              }
+            } else if (mutation.payload.isArchived === true) {
+              const archiveFolder = ctx.accountsRepo.getFolderByRole(ctx.account.id, 'archive');
+              if (archiveFolder && archiveFolder.remoteId !== folder.remoteId) {
+                await client.messageMove(msg.remoteUid, archiveFolder.remoteId, { uid: true });
+              }
+            }
           } finally {
             lock.release();
           }

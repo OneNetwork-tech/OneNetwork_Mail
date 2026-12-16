@@ -94,6 +94,13 @@ export class AccountsRepo {
     return row ? mapAccount(row) : null;
   }
 
+  findByEmailAndProvider(email: string, providerType: ProviderType): Account | null {
+    const row = this.db
+      .prepare('SELECT * FROM accounts WHERE LOWER(email) = LOWER(?) AND provider_type = ? LIMIT 1')
+      .get(email.trim(), providerType) as unknown as AccountRow | undefined;
+    return row ? mapAccount(row) : null;
+  }
+
   upsertAccount(input: AccountInput & { credentialRef?: string | null }): Account {
     const existing = input.id ? this.getAccount(input.id) : null;
     const id = input.id ?? randomUUID();

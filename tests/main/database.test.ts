@@ -210,6 +210,8 @@ describe('SQLite database, FTS5 search, snooze, and repositories', () => {
     const inboxThreads = messagesRepo.listThreads({ smartView: 'unified_inbox' });
     expect(inboxThreads).toHaveLength(1);
     expect(inboxThreads[0].unreadCount).toBe(1);
+    // Original message date must NOT be permanently overwritten on wake
+    expect(messagesRepo.getMessage('m-snooze')?.date).toBe('2026-12-15T10:00:00.000Z');
   });
 
   it('aggregates derived senders with trust flags, outbox queue, and settings', () => {
