@@ -383,6 +383,10 @@ export class MessagesRepo {
       sets.push('is_pinned = ?');
       params.push(patch.isPinned ? 1 : 0);
     }
+    if (patch.isFocused !== undefined) {
+      sets.push('is_focused = ?');
+      params.push(patch.isFocused ? 1 : 0);
+    }
     if (patch.isArchived !== undefined) {
       sets.push('is_archived = ?');
       params.push(patch.isArchived ? 1 : 0);

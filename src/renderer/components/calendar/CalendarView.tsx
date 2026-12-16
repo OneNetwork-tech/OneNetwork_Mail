@@ -148,7 +148,8 @@ export function CalendarView(): React.ReactElement {
               attendees: ev.attendees,
               reminderMinutes: ev.reminderMinutes,
               sourceMessageId: ev.sourceMessageId,
-              occurrenceOriginalStartAt: ev.isRecurring ? ev.startAt : undefined
+              occurrenceOriginalStartAt: ev.isRecurring ? ev.startAt : undefined,
+              occurrenceOriginalEndAt: ev.isRecurring ? ev.endAt : undefined
             })
           }
         />

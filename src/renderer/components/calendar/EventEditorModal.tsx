@@ -52,7 +52,9 @@ export function EventEditorModal(): React.ReactElement | null {
   useEffect(() => {
     if (!draft) return;
     setValidationError(null);
-    setEditScope('series');
+    const isRecurringOcc = Boolean(draft.id && draft.rrule && draft.occurrenceOriginalStartAt);
+    const initialScope: 'series' | 'occurrence' = isRecurringOcc ? 'occurrence' : 'series';
+    setEditScope(initialScope);
     setMeetingBrief(null);
     setTitle(draft.title ?? '');
     const allCals = useAppStore.getState().calendars;
@@ -62,8 +64,24 @@ export function EventEditorModal(): React.ReactElement | null {
       allCals[0]?.id ||
       '';
     setCalendarId(defaultCal);
-    setStartStr(toLocalDateTimeInput(draft.occurrenceOriginalStartAt ?? draft.startAt));
-    setEndStr(toLocalDateTimeInput(draft.endAt));
+
+    if (initialScope === 'occurrence' && draft.occurrenceOriginalStartAt) {
+      const occEnd =
+        draft.occurrenceOriginalEndAt ??
+        (() => {
+          const dur =
+            draft.startAt && draft.endAt
+              ? Math.max(0, new Date(draft.endAt).getTime() - new Date(draft.startAt).getTime())
+              : 30 * 60_000;
+          return new Date(new Date(draft.occurrenceOriginalStartAt).getTime() + dur).toISOString();
+        })();
+      setStartStr(toLocalDateTimeInput(draft.occurrenceOriginalStartAt));
+      setEndStr(toLocalDateTimeInput(occEnd));
+    } else {
+      setStartStr(toLocalDateTimeInput(draft.startAt));
+      setEndStr(toLocalDateTimeInput(draft.endAt));
+    }
+
     setIsAllDay(Boolean(draft.isAllDay));
     setLocation(draft.location ?? '');
     setMeetingUrl(draft.meetingUrl ?? '');
@@ -79,6 +97,27 @@ export function EventEditorModal(): React.ReactElement | null {
       setMeetingPrep(null);
     }
   }, [draft]);
+
+  const handleScopeChange = (nextScope: 'series' | 'occurrence'): void => {
+    setEditScope(nextScope);
+    if (!draft) return;
+    if (nextScope === 'occurrence' && draft.occurrenceOriginalStartAt) {
+      const occEnd =
+        draft.occurrenceOriginalEndAt ??
+        (() => {
+          const dur =
+            draft.startAt && draft.endAt
+              ? Math.max(0, new Date(draft.endAt).getTime() - new Date(draft.startAt).getTime())
+              : 30 * 60_000;
+          return new Date(new Date(draft.occurrenceOriginalStartAt).getTime() + dur).toISOString();
+        })();
+      setStartStr(toLocalDateTimeInput(draft.occurrenceOriginalStartAt));
+      setEndStr(toLocalDateTimeInput(occEnd));
+    } else {
+      setStartStr(toLocalDateTimeInput(draft.startAt));
+      setEndStr(toLocalDateTimeInput(draft.endAt));
+    }
+  };
 
   if (!draft) return null;
 
@@ -190,7 +229,7 @@ export function EventEditorModal(): React.ReactElement | null {
                   type="radio"
                   name="rec-scope"
                   checked={editScope === 'occurrence'}
-                  onChange={() => setEditScope('occurrence')}
+                  onChange={() => handleScopeChange('occurrence')}
                   className="accent-indigo-600"
                 />
                 This occurrence only
@@ -200,7 +239,7 @@ export function EventEditorModal(): React.ReactElement | null {
                   type="radio"
                   name="rec-scope"
                   checked={editScope === 'series'}
-                  onChange={() => setEditScope('series')}
+                  onChange={() => handleScopeChange('series')}
                   className="accent-indigo-600"
                 />
                 All events in series

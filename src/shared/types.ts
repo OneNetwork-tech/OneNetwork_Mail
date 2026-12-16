@@ -408,7 +408,7 @@ export interface ScheduledSend {
   id: string;
   accountId: string;
   sendAt: string;
-  status: 'pending' | 'sent' | 'cancelled' | 'failed';
+  status: 'pending' | 'sending' | 'sent' | 'cancelled' | 'failed';
   payload: SendMailInput;
   lastError: string | null;
   createdAt: string;

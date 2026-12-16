@@ -27,9 +27,12 @@ export function evaluateRulesForMessage(
       case 'from_email':
         matched = fromEmail.includes(pattern);
         break;
-      case 'from_domain':
-        matched = fromDomain === pattern.replace(/^@/, '') || fromDomain.endsWith(`.${pattern.replace(/^@/, '')}`);
+      case 'from_domain': {
+        const cleanDomain = pattern.replace(/^@+/, '');
+        if (!cleanDomain) break;
+        matched = fromDomain === cleanDomain || fromDomain.endsWith(`.${cleanDomain}`);
         break;
+      }
       case 'from_name':
         matched = fromName.includes(pattern);
         break;

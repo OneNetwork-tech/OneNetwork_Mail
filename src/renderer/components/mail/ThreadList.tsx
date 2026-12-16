@@ -42,23 +42,30 @@ export function ThreadList(): React.ReactElement {
   const setInlineSearch = useAppStore((s) => s.setInlineSearch);
   const updateThreadFlags = useAppStore((s) => s.updateThreadFlags);
   const snoozeThread = useAppStore((s) => s.snoozeThread);
-  const refreshThreads = useAppStore((s) => s.refreshThreads);
+  const refreshAccountsAndMeta = useAppStore((s) => s.refreshAccountsAndMeta);
   const pushToast = useAppStore((s) => s.pushToast);
   const smartView = useAppStore((s) => s.smartView);
+  const selectedFolderId = useAppStore((s) => s.selectedFolderId);
+  const selectedAccountIds = useAppStore((s) => s.selectedAccountIds);
 
   const [snoozeTargetId, setSnoozeTargetId] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
 
   const handleLoadOlder = async (): Promise<void> => {
-    const inboxFolder = folders.find((f) => f.role === 'inbox' && f.syncCursor);
-    if (!inboxFolder) {
+    const targetFolder =
+      (selectedFolderId ? folders.find((f) => f.id === selectedFolderId && f.syncCursor) : undefined) ??
+      (selectedAccountIds.length > 0
+        ? folders.find((f) => f.role === 'inbox' && selectedAccountIds.includes(f.accountId) && f.syncCursor)
+        : undefined) ??
+      folders.find((f) => f.role === 'inbox' && f.syncCursor);
+    if (!targetFolder) {
       pushToast({ tone: 'info', title: 'All local messages are already loaded' });
       return;
     }
     setLoadingOlder(true);
     try {
-      const res = await window.meridian.loadOlderMessages(inboxFolder.accountId, inboxFolder.id);
-      await refreshThreads();
+      const res = await window.meridian.loadOlderMessages(targetFolder.accountId, targetFolder.id);
+      await refreshAccountsAndMeta();
       pushToast({ tone: 'info', title: `Loaded ${res.added} older message(s)` });
     } finally {
       setLoadingOlder(false);

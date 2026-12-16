@@ -97,11 +97,12 @@ describe('Meridian v2 UI Workflows (Tasks 3–6)', () => {
       accountId: 'acc-work',
       calendarId: 'cal-work',
       title: 'Daily Standup',
-      startAt: '2026-12-16T09:30:00.000Z',
-      endAt: '2026-12-16T10:00:00.000Z',
+      startAt: '2026-12-14T09:30:00.000Z',
+      endAt: '2026-12-14T10:00:00.000Z',
       rrule: 'FREQ=DAILY',
       attendees: [{ email: 'elena@northstar.io', status: 'accepted' }],
-      occurrenceOriginalStartAt: '2026-12-16T09:30:00.000Z'
+      occurrenceOriginalStartAt: '2026-12-16T09:30:00.000Z',
+      occurrenceOriginalEndAt: '2026-12-16T10:00:00.000Z'
     });
 
     render(<EventEditorModal />);
@@ -110,13 +111,17 @@ describe('Meridian v2 UI Workflows (Tasks 3–6)', () => {
       expect(screen.getByText(/Q1 Roadmap Kickoff Invite/i)).toBeInTheDocument();
     });
 
-    // Choose "This event only" scope and save exception
+    // Critical #1: occurrence dates must NOT be inverted when master startAt is 2 days earlier!
     await user.click(screen.getByLabelText(/this occurrence only/i));
     await user.click(screen.getByRole('button', { name: /save event/i }));
     expect(api.saveOccurrenceException).toHaveBeenCalledWith(
       'ev-rec',
       '2026-12-16T09:30:00.000Z',
-      expect.objectContaining({ title: 'Daily Standup' })
+      expect.objectContaining({
+        title: 'Daily Standup',
+        startAt: '2026-12-16T09:30:00.000Z',
+        endAt: '2026-12-16T10:00:00.000Z'
+      })
     );
   });
 });

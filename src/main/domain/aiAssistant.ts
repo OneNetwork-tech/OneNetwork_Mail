@@ -17,10 +17,13 @@ async function callExternalLlm(
   config: AiRuntimeConfig,
   fetchImpl: typeof fetch
 ): Promise<string | null> {
-  if (config.provider === 'local' || !config.apiKey) return null;
+  if (config.provider === 'local') return null;
+  const hasCustomOpenAiBase = config.provider === 'openai' && Boolean(config.baseUrl?.trim());
+  if (!config.apiKey && !hasCustomOpenAiBase) return null;
 
   try {
     if (config.provider === 'gemini') {
+      if (!config.apiKey) return null;
       const model = config.model || 'gemini-2.5-flash';
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         model
@@ -28,6 +31,7 @@ async function callExternalLlm(
       const res = await fetchImpl(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(15_000),
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }]
         })
@@ -40,13 +44,15 @@ async function callExternalLlm(
     }
 
     if (config.provider === 'openai') {
-      const base = (config.baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '');
+      const base = (config.baseUrl?.trim() || 'https://api.openai.com/v1').replace(/\/$/, '');
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (config.apiKey) {
+        headers.Authorization = `Bearer ${config.apiKey}`;
+      }
       const res = await fetchImpl(`${base}/chat/completions`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${config.apiKey}`
-        },
+        headers,
+        signal: AbortSignal.timeout(15_000),
         body: JSON.stringify({
           model: config.model || 'gpt-4o-mini',
           messages: [{ role: 'user', content: prompt }],

@@ -40,6 +40,10 @@ export class RulesRepo {
   }
 
   upsertRule(input: MailRuleInput): MailRule {
+    const cleanMatch = input.matchValue.trim();
+    if (!cleanMatch) {
+      throw new Error('Rule match value cannot be empty');
+    }
     const id = input.id ?? randomUUID();
     const now = new Date().toISOString();
     this.db
@@ -58,7 +62,7 @@ export class RulesRepo {
         input.name.trim() || 'Untitled Rule',
         input.enabled ? 1 : 0,
         input.matchField,
-        input.matchValue.trim(),
+        cleanMatch,
         JSON.stringify(input.actions),
         now
       );

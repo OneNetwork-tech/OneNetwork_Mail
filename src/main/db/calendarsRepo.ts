@@ -241,6 +241,9 @@ export class CalendarsRepo {
       isAllDay: input.isAllDay ?? false,
       timezone: input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC',
       rrule: input.rrule ?? null,
+      exdates: existing?.exdates ?? [],
+      parentEventId: existing?.parentEventId ?? null,
+      recurrenceId: existing?.recurrenceId ?? null,
       status: input.status ?? 'confirmed',
       rsvpStatus: input.rsvpStatus ?? 'accepted',
       attendees: input.attendees ?? [],
@@ -256,12 +259,18 @@ export class CalendarsRepo {
     remoteUid: string,
     data: Omit<CalendarEvent, 'id' | 'accountId' | 'calendarId' | 'remoteUid'>
   ): CalendarEvent {
-    const existing = this.db
-      .prepare('SELECT id FROM events WHERE account_id = ? AND calendar_id = ? AND remote_uid = ?')
-      .get(accountId, calendarId, remoteUid) as unknown as { id: string } | undefined;
+    const existingRow = this.db
+      .prepare('SELECT * FROM events WHERE account_id = ? AND calendar_id = ? AND remote_uid = ?')
+      .get(accountId, calendarId, remoteUid) as unknown as EventRow | undefined;
+    const existing = existingRow ? mapEvent(existingRow) : null;
 
     return this.upsertEvent({
       ...data,
+      exdates: data.exdates ?? existing?.exdates ?? [],
+      parentEventId:
+        data.parentEventId !== undefined ? data.parentEventId : (existing?.parentEventId ?? null),
+      recurrenceId:
+        data.recurrenceId !== undefined ? data.recurrenceId : (existing?.recurrenceId ?? null),
       id: existing?.id ?? randomUUID(),
       accountId,
       calendarId,

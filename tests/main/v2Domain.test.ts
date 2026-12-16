@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../../src/main/db/database';
 import { runMigrations, sanitizeFtsQuery } from '../../src/main/db/migrations';
 import { AccountsRepo, redactAccountForIpc } from '../../src/main/db/accountsRepo';
+import { CalendarsRepo } from '../../src/main/db/calendarsRepo';
 import { RulesRepo } from '../../src/main/db/rulesRepo';
 import { ScheduledSendRepo } from '../../src/main/db/scheduledSendRepo';
 import { expandEventsInRange } from '../../src/main/domain/recurrence';
@@ -162,6 +163,89 @@ describe('Meridian v2 Task 1: Schema, Security Hardening, Recurrence EXDATE, Fre
 
     expect(patch).toEqual({ isArchived: true, isRead: true, isFocused: false });
     expect(patch.isTrashed).toBeUndefined();
+
+    // Critical #7: from_domain '@' must NOT match empty-domain addresses
+    const atOnlyRule: MailRule = {
+      id: 'at-only',
+      name: 'At only',
+      enabled: true,
+      matchField: 'from_domain',
+      matchValue: '@',
+      actions: { isTrashed: true },
+      createdAt: new Date().toISOString()
+    };
+    const emptyDomainPatch = evaluateRulesForMessage(
+      { fromEmail: 'localuser', fromName: 'Local', subject: 'Hello' },
+      [atOnlyRule]
+    );
+    expect(emptyDomainPatch.isTrashed).toBeUndefined();
+  });
+
+  it('preserves master exdates_json when editing series or re-syncing by remoteUid (Critical #2)', () => {
+    const accountsRepo = new AccountsRepo(db);
+    const acc = accountsRepo.upsertAccount({
+      name: 'Work',
+      email: 'alex@acme.io',
+      providerType: 'demo',
+      capabilities: { mail: true, calendar: true },
+      color: '#6366f1',
+      config: {}
+    });
+    const calendarsRepo = new CalendarsRepo(db);
+    const cal = calendarsRepo.upsertCalendar({
+      id: 'cal-ex',
+      accountId: acc.id,
+      remoteId: 'primary',
+      name: 'Work',
+      color: '#6366f1',
+      isVisible: true,
+      isPrimary: true,
+      readOnly: false,
+      ctag: null
+    });
+
+    const master = calendarsRepo.saveEventInput({
+      accountId: acc.id,
+      calendarId: cal.id,
+      title: 'Standup',
+      startAt: '2026-12-14T09:00:00.000Z',
+      endAt: '2026-12-14T09:30:00.000Z',
+      rrule: 'FREQ=DAILY'
+    });
+    calendarsRepo.addExdate(master.id, '2026-12-15T09:00:00.000Z');
+
+    // Editing series title must preserve exdates
+    const edited = calendarsRepo.saveEventInput({
+      id: master.id,
+      accountId: acc.id,
+      calendarId: cal.id,
+      title: 'Standup Renamed',
+      startAt: '2026-12-14T09:00:00.000Z',
+      endAt: '2026-12-14T09:30:00.000Z',
+      rrule: 'FREQ=DAILY'
+    });
+    expect(edited.exdates).toContain('2026-12-15T09:00:00.000Z');
+
+    // Provider re-sync by remoteUid must also preserve local exdates
+    const resynced = calendarsRepo.upsertEventByRemoteUid(acc.id, cal.id, edited.remoteUid!, {
+      etag: 'etag-2',
+      title: 'Standup Renamed',
+      description: '',
+      location: '',
+      meetingUrl: null,
+      startAt: '2026-12-14T09:00:00.000Z',
+      endAt: '2026-12-14T09:30:00.000Z',
+      isAllDay: false,
+      timezone: 'UTC',
+      rrule: 'FREQ=DAILY',
+      status: 'confirmed',
+      rsvpStatus: 'accepted',
+      attendees: [],
+      reminderMinutes: 10,
+      sourceMessageId: null,
+      updatedAt: new Date().toISOString()
+    });
+    expect(resynced.exdates).toContain('2026-12-15T09:00:00.000Z');
   });
 
   it('persists and cancels scheduled/undo sends cleanly in ScheduledSendRepo (Review Focus #1)', () => {

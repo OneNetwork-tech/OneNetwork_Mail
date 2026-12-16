@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ScheduledSend, SendMailInput } from '../../shared/types';
+import { withTransaction } from './database';
 
 interface ScheduledRow {
   id: string;
@@ -56,6 +57,27 @@ export class ScheduledSendRepo {
       )
       .all(nowIso) as unknown as ScheduledRow[];
     return rows.map(mapScheduled);
+  }
+
+  claimDue(nowIso: string): ScheduledSend[] {
+    return withTransaction(this.db, () => {
+      const rows = this.db
+        .prepare(
+          "SELECT * FROM scheduled_sends WHERE status = 'pending' AND send_at <= ? ORDER BY send_at ASC"
+        )
+        .all(nowIso) as unknown as ScheduledRow[];
+      const updateStmt = this.db.prepare(
+        "UPDATE scheduled_sends SET status = 'sending' WHERE id = ? AND status = 'pending'"
+      );
+      const claimed: ScheduledSend[] = [];
+      for (const row of rows) {
+        const res = updateStmt.run(row.id);
+        if (Number(res.changes) > 0) {
+          claimed.push(mapScheduled({ ...row, status: 'sending' }));
+        }
+      }
+      return claimed;
+    });
   }
 
   cancel(id: string): boolean {

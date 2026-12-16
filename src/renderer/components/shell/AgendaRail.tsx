@@ -116,13 +116,15 @@ export function AgendaRail(): React.ReactElement {
                       description: ev.description,
                       location: ev.location,
                       meetingUrl: ev.meetingUrl,
-                      startAt: ev.startAt,
-                      endAt: ev.endAt,
+                      startAt: ev.baseStartAt ?? ev.startAt,
+                      endAt: ev.baseEndAt ?? ev.endAt,
                       isAllDay: ev.isAllDay,
                       rrule: ev.rrule,
                       attendees: ev.attendees,
                       reminderMinutes: ev.reminderMinutes,
-                      sourceMessageId: ev.sourceMessageId
+                      sourceMessageId: ev.sourceMessageId,
+                      occurrenceOriginalStartAt: ev.isRecurring ? ev.startAt : undefined,
+                      occurrenceOriginalEndAt: ev.isRecurring ? ev.endAt : undefined
                     })
                   }
                   className="w-full rounded-lg border p-2 text-left transition hover:border-indigo-500/40"

@@ -162,7 +162,10 @@ export class ImapSmtpProvider implements ProviderAdapter {
           if (slice.length === 0) continue;
 
           const oldestUid = slice[0];
-          ctx.accountsRepo.updateFolderCursor(folder.id, String(oldestUid));
+          const existingCursor = folder.syncCursor ? Number(folder.syncCursor) : null;
+          if (!existingCursor || Number.isNaN(existingCursor) || oldestUid < existingCursor) {
+            ctx.accountsRepo.updateFolderCursor(folder.id, String(oldestUid));
+          }
 
           for await (const fetched of client.fetch(slice, { uid: true, flags: true, source: true }, { uid: true })) {
             const remoteUid = String(fetched.uid);
@@ -396,6 +399,11 @@ export class ImapSmtpProvider implements ProviderAdapter {
     const client = this.createImap(ctx);
     if (!client) return () => {};
     let stopped = false;
+
+    // Attach error listener before connecting so dropped sockets never crash the main process
+    client.on('error', () => {
+      // Silent fallback to interval polling when IMAP IDLE socket drops
+    });
 
     const run = async (): Promise<void> => {
       try {

@@ -38,11 +38,13 @@ export interface ComposerDraftState {
   bodyHtml: string;
   inReplyToThreadId?: string;
   draftId?: string;
+  attachments?: Array<{ filename: string; path: string; sizeBytes?: number }>;
   mode: 'new' | 'reply' | 'reply_all' | 'forward';
 }
 
 export interface EventEditorDraft extends Partial<SaveEventInput> {
   occurrenceOriginalStartAt?: string;
+  occurrenceOriginalEndAt?: string;
 }
 
 export interface PendingUndoSend {
@@ -572,6 +574,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         bodyHtml: draft?.bodyHtml ?? '',
         inReplyToThreadId: draft?.inReplyToThreadId,
         draftId: draft?.draftId,
+        attachments: draft?.attachments,
         mode: draft?.mode ?? 'new'
       }
     });
@@ -637,9 +640,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         bodyHtml: pending.payload.bodyHtml,
         inReplyToThreadId: pending.payload.inReplyToThreadId,
         draftId: pending.payload.draftId,
+        attachments: pending.payload.attachments?.map((a) => ({
+          filename: a.filename,
+          path: a.path,
+          sizeBytes: 0
+        })),
         mode: 'new'
       });
       get().pushToast({ tone: 'info', title: 'Send cancelled — returned to composer' });
+    } else {
+      get().pushToast({ tone: 'warning', title: 'Email was already sent' });
     }
   },
 
@@ -669,7 +679,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         reminderMinutes: draft?.reminderMinutes ?? 15,
         sourceMessageId: draft?.sourceMessageId ?? null,
         id: draft?.id,
-        occurrenceOriginalStartAt: draft?.occurrenceOriginalStartAt
+        occurrenceOriginalStartAt: draft?.occurrenceOriginalStartAt,
+        occurrenceOriginalEndAt: draft?.occurrenceOriginalEndAt
       }
     });
   },

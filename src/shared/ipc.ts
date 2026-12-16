@@ -109,6 +109,7 @@ export interface MessageFlagPatch {
   isRead?: boolean;
   isStarred?: boolean;
   isPinned?: boolean;
+  isFocused?: boolean;
   isArchived?: boolean;
   isTrashed?: boolean;
 }

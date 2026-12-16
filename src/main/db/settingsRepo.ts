@@ -113,17 +113,24 @@ export class SettingsRepo {
   getAiApiKey(): string | null {
     const raw = this.getRaw(AI_KEY_SECRET_KEY);
     if (!raw) return null;
-    const encrypted = JSON.parse(raw) as string | null;
-    if (!encrypted || !this.credentialStore) return null;
-    return this.credentialStore.decryptString(encrypted);
+    try {
+      const encrypted = JSON.parse(raw) as string | null;
+      if (!encrypted || !this.credentialStore) return null;
+      return this.credentialStore.decryptString(encrypted);
+    } catch {
+      return null;
+    }
   }
 
   getGoogleClientSecret(): string | null {
     const raw = this.getRaw(GOOGLE_SECRET_KEY);
     if (!raw) return null;
-    const encrypted = JSON.parse(raw) as string | null;
-    if (!encrypted) return null;
-    if (!this.credentialStore) return null;
-    return this.credentialStore.decryptString(encrypted);
+    try {
+      const encrypted = JSON.parse(raw) as string | null;
+      if (!encrypted || !this.credentialStore) return null;
+      return this.credentialStore.decryptString(encrypted);
+    } catch {
+      return null;
+    }
   }
 }

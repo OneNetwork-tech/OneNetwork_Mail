@@ -47,6 +47,7 @@ export class SyncManager {
   private readonly idleCleanups = new Map<string, () => void>();
   private readonly firedReminders = new Set<string>();
   private readonly syncingAccounts = new Set<string>();
+  private processingScheduled = false;
 
   constructor(private readonly deps: SyncManagerDeps) {}
 
@@ -67,7 +68,7 @@ export class SyncManager {
       void this.processScheduledSends();
     }, 2_000);
 
-    this.startIdleWatchers();
+    this.refreshIdleWatchers();
   }
 
   stop(): void {
@@ -89,8 +90,19 @@ export class SyncManager {
     this.idleCleanups.clear();
   }
 
-  private startIdleWatchers(): void {
-    const accounts = this.deps.accountsRepo.listAccounts().filter((a) => a.syncEnabled && a.capabilities.mail);
+  refreshIdleWatchers(): void {
+    const accounts = this.deps.accountsRepo
+      .listAccounts()
+      .filter((a) => a.syncEnabled && a.capabilities.mail);
+    const activeIds = new Set(accounts.map((a) => a.id));
+
+    for (const [accId, stopFn] of this.idleCleanups.entries()) {
+      if (!activeIds.has(accId)) {
+        stopFn();
+        this.idleCleanups.delete(accId);
+      }
+    }
+
     for (const acc of accounts) {
       if (this.idleCleanups.has(acc.id)) continue;
       const adapter = this.deps.resolveAdapter(acc);
@@ -104,23 +116,29 @@ export class SyncManager {
   }
 
   async processScheduledSends(nowIso = new Date().toISOString()): Promise<number> {
+    if (this.processingScheduled) return 0;
     if (!this.deps.scheduledSendRepo || !this.deps.onSendScheduledMail) return 0;
-    const due = this.deps.scheduledSendRepo.listDue(nowIso);
-    let sent = 0;
-    for (const item of due) {
-      try {
-        await this.deps.onSendScheduledMail(item.payload);
-        this.deps.scheduledSendRepo.markSent(item.id);
-        sent += 1;
-      } catch (err) {
-        this.deps.scheduledSendRepo.markFailed(
-          item.id,
-          err instanceof Error ? err.message : String(err)
-        );
+    this.processingScheduled = true;
+    try {
+      const due = this.deps.scheduledSendRepo.claimDue(nowIso);
+      let sent = 0;
+      for (const item of due) {
+        try {
+          await this.deps.onSendScheduledMail(item.payload);
+          this.deps.scheduledSendRepo.markSent(item.id);
+          sent += 1;
+        } catch (err) {
+          this.deps.scheduledSendRepo.markFailed(
+            item.id,
+            err instanceof Error ? err.message : String(err)
+          );
+        }
       }
+      if (sent > 0) this.deps.onMailUpdated();
+      return sent;
+    } finally {
+      this.processingScheduled = false;
     }
-    if (sent > 0) this.deps.onMailUpdated();
-    return sent;
   }
 
   applyRulesToRecentInbox(): number {
@@ -129,7 +147,10 @@ export class SyncManager {
     if (rules.length === 0) return 0;
 
     const msgs = this.deps.messagesRepo.listRecentInboxMessages(200);
+    const accountsById = new Map(this.deps.accountsRepo.listAccounts().map((a) => [a.id, a]));
     let affected = 0;
+    let enqueuedRemote = false;
+
     for (const msg of msgs) {
       const actions = evaluateRulesForMessage(
         { fromEmail: msg.fromEmail, fromName: msg.fromName, subject: msg.subject },
@@ -146,6 +167,9 @@ export class SyncManager {
       if (actions.isPinned !== undefined && msg.isPinned !== actions.isPinned) {
         patch.isPinned = actions.isPinned;
       }
+      if (actions.isFocused !== undefined && msg.isFocused !== actions.isFocused) {
+        patch.isFocused = actions.isFocused;
+      }
       if (actions.isRead !== undefined && msg.isRead !== actions.isRead) {
         patch.isRead = actions.isRead;
       }
@@ -155,11 +179,31 @@ export class SyncManager {
       if (Object.keys(patch).length > 0) {
         this.deps.messagesRepo.updateThreadFlags(msg.threadId, patch);
         affected += 1;
+        const acc = accountsById.get(msg.accountId);
+        if (
+          acc &&
+          acc.providerType !== 'demo' &&
+          (patch.isRead !== undefined ||
+            patch.isStarred !== undefined ||
+            patch.isArchived !== undefined ||
+            patch.isTrashed !== undefined)
+        ) {
+          this.deps.outboxRepo.enqueue({
+            accountId: acc.id,
+            entityType: 'mail',
+            action: 'flag_update',
+            payload: { threadId: msg.threadId, ...patch }
+          });
+          enqueuedRemote = true;
+        }
       }
     }
     if (affected > 0) {
       this.deps.accountsRepo.recalculateFolderCounts();
       this.deps.onMailUpdated();
+    }
+    if (enqueuedRemote) {
+      void this.processOutbox();
     }
     return affected;
   }

@@ -63,6 +63,30 @@ export function MailComposerModal(): React.ReactElement | null {
   const [sending, setSending] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const editorRef = useRef<HTMLDivElement | null>(null);
+  const latestDraftRef = useRef({
+    draft,
+    draftId,
+    accountId,
+    to,
+    cc,
+    bcc,
+    subject,
+    bodyText,
+    bodyHtml,
+    richMode
+  });
+  latestDraftRef.current = {
+    draft,
+    draftId,
+    accountId,
+    to,
+    cc,
+    bcc,
+    subject,
+    bodyText,
+    bodyHtml,
+    richMode
+  };
 
   useEffect(() => {
     if (!draft) return;
@@ -74,34 +98,43 @@ export function MailComposerModal(): React.ReactElement | null {
     setSubject(draft.subject);
     setBodyText(draft.bodyText);
     setBodyHtml(draft.bodyHtml || (draft.bodyText ? textToHtml(draft.bodyText) : ''));
+    setRichMode(false);
     setDraftId(draft.draftId);
     setScheduleAt('');
     setShowSchedulePicker(false);
-    setAttachments([]);
+    setAttachments(
+      (draft.attachments ?? []).map((a) => ({
+        filename: a.filename,
+        path: a.path,
+        sizeBytes: a.sizeBytes ?? 0
+      }))
+    );
   }, [draft]);
 
-  // Periodic local draft autosave every 15 seconds while editing
+  // Periodic local draft autosave every 15 seconds while editing (ref-backed so typing never resets interval)
   useEffect(() => {
-    if (!draft || !accountId) return;
+    if (!draft) return;
     const timer = setInterval(() => {
-      if (!subject.trim() && !bodyText.trim()) return;
+      const cur = latestDraftRef.current;
+      if (!cur.draft || !cur.accountId) return;
+      if (!cur.subject.trim() && !cur.bodyText.trim()) return;
       void window.meridian
         .saveDraft({
-          id: draftId,
-          accountId,
-          to: parseRecipients(to),
-          cc: parseRecipients(cc),
-          bcc: parseRecipients(bcc),
-          subject,
-          bodyText,
-          bodyHtml: richMode ? DOMPurify.sanitize(bodyHtml) : textToHtml(bodyText),
-          threadId: draft.inReplyToThreadId
+          id: cur.draftId,
+          accountId: cur.accountId,
+          to: parseRecipients(cur.to),
+          cc: parseRecipients(cur.cc),
+          bcc: parseRecipients(cur.bcc),
+          subject: cur.subject,
+          bodyText: cur.bodyText,
+          bodyHtml: cur.richMode ? DOMPurify.sanitize(cur.bodyHtml) : textToHtml(cur.bodyText),
+          threadId: cur.draft.inReplyToThreadId
         })
         .then((res) => setDraftId(res.draftId))
         .catch(() => {});
     }, 15_000);
     return () => clearInterval(timer);
-  }, [draft, draftId, accountId, to, cc, bcc, subject, bodyText, bodyHtml, richMode]);
+  }, [draft]);
 
   if (!draft) return null;
 

@@ -223,6 +223,7 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
       });
     }
 
+    deps.syncManager.refreshIdleWatchers();
     void deps.syncManager.syncAccount(saved.id);
     deps.notifyMailUpdated();
     deps.notifyCalendarUpdated();
@@ -231,6 +232,7 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
 
   ipcMain.handle(IPC_CHANNELS.ACCOUNTS_DELETE, (_e, accountId: string) => {
     deps.accountsRepo.deleteAccount(accountId);
+    deps.syncManager.refreshIdleWatchers();
     deps.notifyMailUpdated();
     deps.notifyCalendarUpdated();
   });
@@ -555,12 +557,14 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
 
       if (binaryData) {
         writeFileSync(targetPath, binaryData);
-      } else {
+      } else if (acc?.providerType === 'demo') {
         writeFileSync(
           targetPath,
-          `Meridian demo/local attachment file: ${safeFilename} (${att.mimeType}, ${att.sizeBytes} bytes)`,
+          `Meridian demo attachment file: ${safeFilename} (${att.mimeType}, ${att.sizeBytes} bytes)`,
           'utf8'
         );
+      } else {
+        throw new Error(`Failed to download attachment "${safeFilename}" from provider.`);
       }
     }
 

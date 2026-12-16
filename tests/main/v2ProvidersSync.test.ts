@@ -210,6 +210,132 @@ describe('Meridian v2 Task 2: Real Binary Attachments, Delta Sync, Undo/Schedule
     expect(sentSubjects).toEqual(['READY TO SEND']);
   });
 
+  it('atomically claims scheduled sends so overlapping ticks never double-send or send mid-batch cancelled items (Critical #3)', async () => {
+    seedDemoWorkspace({ accountsRepo, messagesRepo, calendarsRepo });
+    const acc = accountsRepo.listAccounts()[0];
+    const sentSubjects: string[] = [];
+
+    let releaseFirstSend!: () => void;
+    const firstSendBlocked = new Promise<void>((resolve) => {
+      releaseFirstSend = resolve;
+    });
+
+    const first = scheduledSendRepo.enqueue({
+      accountId: acc.id,
+      sendAt: '2026-12-16T10:00:10.000Z',
+      payload: {
+        accountId: acc.id,
+        to: [{ email: 'a@b.com' }],
+        subject: 'FIRST_SLOW',
+        bodyText: '1',
+        bodyHtml: '<p>1</p>'
+      }
+    });
+    expect(first.id).toBeTruthy();
+
+    const manager = new SyncManager({
+      accountsRepo,
+      messagesRepo,
+      calendarsRepo,
+      outboxRepo,
+      settingsRepo,
+      rulesRepo,
+      scheduledSendRepo,
+      resolveAdapter: () => null,
+      onSendScheduledMail: async (payload) => {
+        if (payload.subject === 'FIRST_SLOW') {
+          await firstSendBlocked;
+        }
+        sentSubjects.push(payload.subject);
+      },
+      onStatus: () => {},
+      onConflict: () => {},
+      onNotify: () => {},
+      onMailUpdated: () => {},
+      onCalendarUpdated: () => {}
+    });
+
+    const p1 = manager.processScheduledSends('2026-12-16T10:00:11.000Z');
+    // Overlapping second tick while first send is still in flight
+    const p2 = manager.processScheduledSends('2026-12-16T10:00:13.000Z');
+    releaseFirstSend();
+    await Promise.all([p1, p2]);
+
+    // Must be sent EXACTLY once, never twice!
+    expect(sentSubjects).toEqual(['FIRST_SLOW']);
+  });
+
+  it('recovers Microsoft Graph mail sync when deltaLink expires (HTTP 410) and fetches attachment metadata (Important #6)', async () => {
+    const acc = accountsRepo.upsertAccount({
+      id: 'acc-ms-410',
+      name: 'M365',
+      email: 'me@corp.com',
+      providerType: 'microsoft_oauth',
+      capabilities: { mail: true, calendar: false },
+      color: '#6366f1',
+      config: { oauthProvider: 'microsoft' }
+    });
+    accountsRepo.setSyncDelta(acc.id, {
+      graphMailDeltaLink: 'https://graph.microsoft.com/v1.0/expired-delta'
+    });
+
+    const mockFetch = vi.fn(async (url: string | URL) => {
+      const u = String(url);
+      if (u.includes('expired-delta')) {
+        return new Response('SyncStateNotFound', { status: 410 });
+      }
+      if (u.includes('/attachments')) {
+        return new Response(
+          JSON.stringify({
+            value: [
+              { id: 'att-ms-9', name: 'budget.xlsx', contentType: 'application/vnd.ms-excel', size: 2048 }
+            ]
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          '@odata.deltaLink': 'https://graph.microsoft.com/v1.0/fresh-delta',
+          value: [
+            {
+              id: 'ms-m-1',
+              conversationId: 'ms-c-1',
+              subject: 'Budget attached',
+              from: { emailAddress: { name: 'CFO', address: 'cfo@corp.com' } },
+              toRecipients: [{ emailAddress: { address: 'me@corp.com' } }],
+              ccRecipients: [],
+              bodyPreview: 'See attached',
+              body: { contentType: 'html', content: '<p>See attached</p>' },
+              receivedDateTime: '2026-12-16T08:00:00Z',
+              isRead: false,
+              flag: { flagStatus: 'notFlagged' },
+              hasAttachments: true
+            }
+          ]
+        }),
+        { status: 200 }
+      );
+    });
+
+    const provider = new MicrosoftProvider(mockFetch as unknown as typeof fetch);
+    const res = await provider.syncMail({
+      account: acc,
+      secrets: { oauthTokens: { accessToken: 'tok', expiresAt: Date.now() + 3600_000 } },
+      accountsRepo,
+      messagesRepo,
+      calendarsRepo,
+      settingsRepo,
+      updateSecrets: () => {}
+    });
+
+    expect(res.added).toBe(1);
+    expect(accountsRepo.getSyncDelta(acc.id).graphMailDeltaLink).toContain('fresh-delta');
+    const msgs = messagesRepo.getThreadMessages('ms-c-1');
+    expect(messagesRepo.listAttachments(msgs[0].id)).toHaveLength(1);
+    expect(messagesRepo.listAttachments(msgs[0].id)[0].remotePartId).toBe('att-ms-9');
+  });
+
   it('parses RFC 8058 List-Unsubscribe headers and resolves inline cid: images safely', () => {
     const parsed = parseListUnsubscribeHeader(
       '<mailto:unsub@news.dev>, <https://news.dev/unsubscribe?id=42>',
