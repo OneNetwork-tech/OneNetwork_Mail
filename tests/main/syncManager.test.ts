@@ -107,13 +107,15 @@ describe('Demo workspace seeder and SyncManager', () => {
       accountId: workAccount.id,
       entityType: 'mail',
       action: 'transient_fail',
-      payload: { threadId: 't-1' }
+      payload: { threadId: 't-1' },
+      nowIso: '2026-12-16T10:00:00.000Z'
     });
     outboxRepo.enqueue({
       accountId: workAccount.id,
       entityType: 'event',
       action: 'update_event',
-      payload: { eventId: ev.id, title: 'Local Edited Title' }
+      payload: { eventId: ev.id, title: 'Local Edited Title' },
+      nowIso: '2026-12-16T10:00:00.000Z'
     });
 
     await manager.processOutbox('2026-12-16T10:00:00.000Z');

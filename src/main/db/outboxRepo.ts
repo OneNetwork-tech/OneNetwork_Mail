@@ -36,9 +36,10 @@ export class OutboxRepo {
     entityType: OutboxEntityType;
     action: string;
     payload: Record<string, unknown>;
+    nowIso?: string;
   }): OutboxMutation {
     const id = randomUUID();
-    const now = new Date().toISOString();
+    const now = input.nowIso ?? new Date().toISOString();
     this.db
       .prepare(
         `INSERT INTO outbox_mutations (id, account_id, entity_type, action, payload_json, attempts, last_error, next_retry_at, created_at)
