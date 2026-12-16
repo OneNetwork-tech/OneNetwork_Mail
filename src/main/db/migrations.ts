@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 
 export function sanitizeFtsQuery(raw: string): string {
   const cleaned = raw
-    .replace(/["*^():\-+~<>[\]{}|\\]/g, ' ')
+    .replace(/[^\p{L}\p{N}@._]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -10,8 +10,8 @@ export function sanitizeFtsQuery(raw: string): string {
 
   const tokens = cleaned
     .split(' ')
-    .map((t) => t.trim())
-    .filter((t) => t.length > 0 && !/^(AND|OR|NOT|NEAR)$/i.test(t));
+    .map((t) => t.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, '').trim())
+    .filter((t) => t.length > 0 && /[\p{L}\p{N}]/u.test(t));
 
   if (tokens.length === 0) return '';
 
@@ -212,11 +212,43 @@ export function runMigrations(db: DatabaseSync): void {
       key TEXT PRIMARY KEY,
       value_json TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS mail_rules (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      match_field TEXT NOT NULL,
+      match_value TEXT NOT NULL,
+      actions_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS scheduled_sends (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      send_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      payload_json TEXT NOT NULL,
+      last_error TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_scheduled_sends_due ON scheduled_sends(status, send_at);
   `);
 
-  // Idempotent column migration for existing databases
-  const cols = db.prepare('PRAGMA table_info(messages)').all() as unknown as Array<{ name: string }>;
-  if (!cols.some((c) => c.name === 'woken_at')) {
-    db.exec('ALTER TABLE messages ADD COLUMN woken_at TEXT');
-  }
+  const ensureColumn = (table: string, col: string, definition: string): void => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as unknown as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === col)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${definition}`);
+    }
+  };
+
+  ensureColumn('messages', 'woken_at', 'TEXT');
+  ensureColumn('messages', 'list_unsubscribe_url', 'TEXT');
+  ensureColumn('messages', 'list_unsubscribe_post', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('attachments', 'remote_part_id', 'TEXT');
+  ensureColumn('events', 'exdates_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn('events', 'parent_event_id', 'TEXT');
+  ensureColumn('events', 'recurrence_id', 'TEXT');
+  ensureColumn('accounts', 'sync_delta_json', "TEXT NOT NULL DEFAULT '{}'");
 }

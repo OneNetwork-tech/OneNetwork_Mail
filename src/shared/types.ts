@@ -131,6 +131,8 @@ export interface Message {
   hasAttachments: boolean;
   icsPayload: string | null;
   icsRsvpStatus: RsvpStatus | null;
+  listUnsubscribeUrl?: string | null;
+  listUnsubscribePost?: boolean;
   createdAt: string;
 }
 
@@ -172,6 +174,7 @@ export interface Attachment {
   sizeBytes: number;
   localPath: string | null;
   contentId: string | null;
+  remotePartId?: string | null;
   isDownloaded: boolean;
 }
 
@@ -213,6 +216,9 @@ export interface CalendarEvent {
   isAllDay: boolean;
   timezone: string;
   rrule: string | null;
+  exdates?: string[];
+  parentEventId?: string | null;
+  recurrenceId?: string | null;
   status: EventStatus;
   rsvpStatus: RsvpStatus;
   attendees: EventAttendee[];
@@ -240,6 +246,9 @@ export interface ExpandedEventOccurrence {
   isAllDay: boolean;
   isRecurring: boolean;
   rrule: string | null;
+  exdates?: string[];
+  parentEventId?: string | null;
+  recurrenceId?: string | null;
   status: EventStatus;
   rsvpStatus: RsvpStatus;
   attendees: EventAttendee[];
@@ -351,10 +360,95 @@ export interface AppSettings {
   googleClientSecretConfigured: boolean;
   microsoftClientId: string;
   microsoftTenant: string;
+  startWithWindows?: boolean;
+  undoSendSeconds?: number;
+  aiProvider?: AiProvider;
+  aiModel?: string;
+  aiBaseUrl?: string;
+  aiApiKeyConfigured?: boolean;
 }
 
-export interface UpdateSettingsInput extends Partial<Omit<AppSettings, 'googleClientSecretConfigured'>> {
+export interface UpdateSettingsInput
+  extends Partial<Omit<AppSettings, 'googleClientSecretConfigured' | 'aiApiKeyConfigured'>> {
   googleClientSecret?: string;
+  aiApiKey?: string;
+}
+
+export type MailRuleMatchField = 'from_email' | 'from_domain' | 'subject' | 'from_name';
+
+export interface MailRuleAction {
+  isArchived?: boolean;
+  isStarred?: boolean;
+  isPinned?: boolean;
+  isRead?: boolean;
+  isFocused?: boolean;
+  isTrashed?: boolean;
+}
+
+export interface MailRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  matchField: MailRuleMatchField;
+  matchValue: string;
+  actions: MailRuleAction;
+  createdAt: string;
+}
+
+export interface MailRuleInput {
+  id?: string;
+  name: string;
+  enabled: boolean;
+  matchField: MailRuleMatchField;
+  matchValue: string;
+  actions: MailRuleAction;
+}
+
+export interface ScheduledSend {
+  id: string;
+  accountId: string;
+  sendAt: string;
+  status: 'pending' | 'sent' | 'cancelled' | 'failed';
+  payload: SendMailInput;
+  lastError: string | null;
+  createdAt: string;
+}
+
+export interface FreeSlot {
+  startAt: string;
+  endAt: string;
+  durationMinutes: number;
+}
+
+export type AiProvider = 'local' | 'gemini' | 'openai';
+
+export interface AiSummaryResult {
+  summary: string;
+  actionItems: string[];
+  usedLocalFallback: boolean;
+}
+
+export interface AiDraftResult {
+  bodyText: string;
+  usedLocalFallback: boolean;
+}
+
+export interface MeetingBriefResult {
+  summary: string;
+  highlights: string[];
+  usedLocalFallback: boolean;
+}
+
+export interface MeetingPrepContext {
+  recentEmails: Array<{
+    id: string;
+    threadId: string;
+    subject: string;
+    fromName: string;
+    fromEmail: string;
+    date: string;
+    snippet: string;
+  }>;
 }
 
 export interface SyncStatusEvent {

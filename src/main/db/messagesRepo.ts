@@ -42,6 +42,8 @@ interface MessageRow {
   has_attachments: number;
   ics_payload: string | null;
   ics_rsvp_status: string | null;
+  list_unsubscribe_url: string | null;
+  list_unsubscribe_post: number;
   created_at: string;
 }
 
@@ -53,6 +55,7 @@ interface AttachmentRow {
   size_bytes: number;
   local_path: string | null;
   content_id: string | null;
+  remote_part_id: string | null;
   is_downloaded: number;
 }
 
@@ -85,6 +88,8 @@ function mapMessage(row: MessageRow): Message {
     hasAttachments: row.has_attachments === 1,
     icsPayload: row.ics_payload,
     icsRsvpStatus: row.ics_rsvp_status as RsvpStatus | null,
+    listUnsubscribeUrl: row.list_unsubscribe_url ?? null,
+    listUnsubscribePost: row.list_unsubscribe_post === 1,
     createdAt: row.created_at
   };
 }
@@ -98,6 +103,7 @@ function mapAttachment(row: AttachmentRow): Attachment {
     sizeBytes: row.size_bytes,
     localPath: row.local_path,
     contentId: row.content_id,
+    remotePartId: row.remote_part_id ?? null,
     isDownloaded: row.is_downloaded === 1
   };
 }
@@ -113,8 +119,8 @@ export class MessagesRepo {
           subject, from_name, from_email, to_json, cc_json, bcc_json,
           snippet, body_text, body_html, date,
           is_read, is_starred, is_pinned, is_focused, is_archived, is_trashed, is_draft,
-          snoozed_until, has_attachments, ics_payload, ics_rsvp_status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          snoozed_until, has_attachments, ics_payload, ics_rsvp_status, list_unsubscribe_url, list_unsubscribe_post, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           folder_id = excluded.folder_id,
           subject = excluded.subject,
@@ -131,7 +137,9 @@ export class MessagesRepo {
           snoozed_until = excluded.snoozed_until,
           has_attachments = excluded.has_attachments,
           ics_payload = COALESCE(excluded.ics_payload, messages.ics_payload),
-          ics_rsvp_status = COALESCE(excluded.ics_rsvp_status, messages.ics_rsvp_status)`
+          ics_rsvp_status = COALESCE(excluded.ics_rsvp_status, messages.ics_rsvp_status),
+          list_unsubscribe_url = COALESCE(excluded.list_unsubscribe_url, messages.list_unsubscribe_url),
+          list_unsubscribe_post = MAX(excluded.list_unsubscribe_post, messages.list_unsubscribe_post)`
       )
       .run(
         msg.id,
@@ -161,6 +169,8 @@ export class MessagesRepo {
         msg.hasAttachments ? 1 : 0,
         msg.icsPayload,
         msg.icsRsvpStatus,
+        msg.listUnsubscribeUrl ?? null,
+        msg.listUnsubscribePost ? 1 : 0,
         msg.createdAt
       );
 
@@ -463,10 +473,11 @@ export class MessagesRepo {
   upsertAttachment(att: Attachment): void {
     this.db
       .prepare(
-        `INSERT INTO attachments (id, message_id, filename, mime_type, size_bytes, local_path, content_id, is_downloaded)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO attachments (id, message_id, filename, mime_type, size_bytes, local_path, content_id, remote_part_id, is_downloaded)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            local_path = COALESCE(excluded.local_path, attachments.local_path),
+           remote_part_id = COALESCE(excluded.remote_part_id, attachments.remote_part_id),
            is_downloaded = excluded.is_downloaded`
       )
       .run(
@@ -477,8 +488,37 @@ export class MessagesRepo {
         att.sizeBytes,
         att.localPath,
         att.contentId,
+        att.remotePartId ?? null,
         att.isDownloaded ? 1 : 0
       );
+  }
+
+  listMessagesForAttendees(attendeeEmails: string[], limit = 12): Message[] {
+    const normalized = attendeeEmails.map((e) => e.trim().toLowerCase()).filter(Boolean);
+    if (normalized.length === 0) return [];
+    const placeholders = normalized.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE is_trashed = 0 AND LOWER(from_email) IN (${placeholders})
+         ORDER BY date DESC
+         LIMIT ?`
+      )
+      .all(...normalized, limit) as unknown as MessageRow[];
+    return rows.map(mapMessage);
+  }
+
+  listRecentInboxMessages(limit = 300): Message[] {
+    const rows = this.db
+      .prepare(
+        `SELECT m.* FROM messages m
+         JOIN folders f ON f.id = m.folder_id
+         WHERE f.role = 'inbox' AND m.is_trashed = 0 AND m.is_draft = 0
+         ORDER BY m.date DESC
+         LIMIT ?`
+      )
+      .all(limit) as unknown as MessageRow[];
+    return rows.map(mapMessage);
   }
 
   listAttachments(messageId: string): Attachment[] {
