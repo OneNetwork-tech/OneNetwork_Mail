@@ -167,6 +167,8 @@ export const SAMPLE_MESSAGES_BY_THREAD: Record<string, SanitizedMessage[]> = {
       hasAttachments: false,
       icsPayload: null,
       icsRsvpStatus: null,
+      listUnsubscribeUrl: 'https://news.systemsweekly.dev/unsub',
+      listUnsubscribePost: true,
       createdAt: '2026-12-15T14:00:00.000Z'
     }
   ]
@@ -241,7 +243,13 @@ export const DEFAULT_TEST_SETTINGS: AppSettings = {
   googleClientId: '',
   googleClientSecretConfigured: false,
   microsoftClientId: '',
-  microsoftTenant: 'common'
+  microsoftTenant: 'common',
+  startWithWindows: false,
+  undoSendSeconds: 10,
+  aiProvider: 'local',
+  aiModel: 'gemini-2.5-flash',
+  aiBaseUrl: '',
+  aiApiKeyConfigured: false
 };
 
 export const SAMPLE_SENDERS: SenderSummary[] = [
@@ -293,10 +301,26 @@ export function installMockMeridian(overrides?: Partial<MeridianApi>): MeridianA
     updateThreadFlags: vi.fn(async () => {}),
     snoozeThread: vi.fn(async () => {}),
     sendMail: vi.fn(async () => ({ messageId: 'sent-1' })),
+    scheduleSend: vi.fn(async (input, sendAtIso) => ({
+      id: 'sched-1',
+      accountId: input.accountId,
+      sendAt: sendAtIso,
+      status: 'pending' as const,
+      payload: input,
+      lastError: null,
+      createdAt: new Date().toISOString()
+    })),
+    cancelScheduledSend: vi.fn(async () => ({ cancelled: true })),
+    listScheduledSends: vi.fn(async () => []),
+    unsubscribeMessage: vi.fn(async () => ({
+      ok: true,
+      method: 'post' as const,
+      message: 'Unsubscribed via RFC 8058 One-Click POST.'
+    })),
     saveDraft: vi.fn(async () => ({ draftId: 'draft-1' })),
     deleteDraft: vi.fn(async () => {}),
     rsvpInvite: vi.fn(async () => ({ eventId: 'ev-rsvp-1' })),
-    loadOlderMessages: vi.fn(async () => ({ added: 0 })),
+    loadOlderMessages: vi.fn(async () => ({ added: 5 })),
     downloadAttachment: vi.fn(async (id) => ({
       id,
       messageId: 'm-1',
@@ -307,7 +331,22 @@ export function installMockMeridian(overrides?: Partial<MeridianApi>): MeridianA
       contentId: null,
       isDownloaded: true
     })),
+    openAttachment: vi.fn(async () => {}),
+    revealAttachment: vi.fn(async () => {}),
     pickAttachments: vi.fn(async () => []),
+
+    listRules: vi.fn(async () => []),
+    saveRule: vi.fn(async (input) => ({
+      id: 'rule-1',
+      name: input.name,
+      enabled: input.enabled,
+      matchField: input.matchField,
+      matchValue: input.matchValue,
+      actions: input.actions,
+      createdAt: new Date().toISOString()
+    })),
+    deleteRule: vi.fn(async () => {}),
+    runRulesOnInbox: vi.fn(async () => ({ affected: 2 })),
 
     listCalendars: vi.fn(async () => SAMPLE_CALENDARS),
     setCalendarVisibility: vi.fn(async () => {}),
@@ -335,6 +374,70 @@ export function installMockMeridian(overrides?: Partial<MeridianApi>): MeridianA
       updatedAt: new Date().toISOString()
     })),
     deleteEvent: vi.fn(async () => {}),
+    saveOccurrenceException: vi.fn(async (_masterId, _orig, override) => ({
+      id: 'ev-ex-1',
+      accountId: override.accountId,
+      calendarId: override.calendarId,
+      remoteUid: 'uid-ex',
+      etag: null,
+      title: override.title,
+      description: override.description ?? '',
+      location: override.location ?? '',
+      meetingUrl: override.meetingUrl ?? null,
+      startAt: override.startAt,
+      endAt: override.endAt,
+      isAllDay: Boolean(override.isAllDay),
+      timezone: 'UTC',
+      rrule: null,
+      status: 'confirmed' as const,
+      rsvpStatus: 'accepted' as const,
+      attendees: override.attendees ?? [],
+      reminderMinutes: override.reminderMinutes ?? 15,
+      sourceMessageId: override.sourceMessageId ?? null,
+      updatedAt: new Date().toISOString()
+    })),
+    deleteOccurrence: vi.fn(async () => {}),
+    findFreeSlots: vi.fn(async () => ({
+      slots: [
+        {
+          startAt: '2026-12-17T10:00:00.000Z',
+          endAt: '2026-12-17T12:00:00.000Z',
+          durationMinutes: 120
+        }
+      ],
+      formattedText: 'Here is my availability across all calendars:\n• Thu, Dec 17: 10:00 AM – 12:00 PM'
+    })),
+    getMeetingPrep: vi.fn(async () => ({
+      recentEmails: [
+        {
+          id: 'm-1',
+          threadId: 't-1',
+          subject: 'Q1 Roadmap Kickoff Invite',
+          fromName: 'Elena Vance',
+          fromEmail: 'elena@northstar.io',
+          date: '2026-12-16T09:00:00.000Z',
+          snippet: 'Please RSVP for tomorrow at 2 PM.'
+        }
+      ]
+    })),
+    summarizeThread: vi.fn(async () => ({
+      summary: 'Elena invited Alex to Q1 Roadmap Kickoff.',
+      actionItems: ['RSVP for tomorrow at 2 PM'],
+      usedLocalFallback: true
+    })),
+    draftReply: vi.fn(async () => ({
+      bodyText: 'Hi Elena, count me in for tomorrow at 2 PM!',
+      usedLocalFallback: true
+    })),
+    generateMeetingBrief: vi.fn(async () => ({
+      summary: 'Prep for Architecture Review: 1 recent thread with Elena.',
+      highlights: ['Q1 Roadmap Kickoff Invite'],
+      usedLocalFallback: true
+    })),
+    windowMinimize: vi.fn(async () => {}),
+    windowToggleMaximize: vi.fn(async () => true),
+    windowClose: vi.fn(async () => {}),
+    windowIsMaximized: vi.fn(async () => false),
     importIcs: vi.fn(async () => ({ imported: 1 })),
     exportIcs: vi.fn(async () => ({ icsText: 'BEGIN:VCALENDAR\r\nEND:VCALENDAR' })),
 

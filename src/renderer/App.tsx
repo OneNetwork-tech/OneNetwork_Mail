@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { AlertTriangle, X } from 'lucide-react';
+import { AlertTriangle, RotateCcw, X } from 'lucide-react';
 import { useAppStore } from './store/appStore';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { ActivityRail } from './components/shell/ActivityRail';
@@ -27,6 +27,8 @@ export function App(): React.ReactElement {
   const setActiveView = useAppStore((s) => s.setActiveView);
   const conflicts = useAppStore((s) => s.conflicts);
   const dismissConflict = useAppStore((s) => s.dismissConflict);
+  const pendingUndoSend = useAppStore((s) => s.pendingUndoSend);
+  const cancelPendingUndoSend = useAppStore((s) => s.cancelPendingUndoSend);
   const toasts = useAppStore((s) => s.toasts);
   const dismissToast = useAppStore((s) => s.dismissToast);
   const reauthAccounts = accounts.filter((a) => a.lastError === 'REAUTH_REQUIRED');
@@ -129,6 +131,22 @@ export function App(): React.ReactElement {
       <EventEditorModal />
       <UnifiedSearchModal />
       <CommandPalette />
+
+      {pendingUndoSend && (
+        <div className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-indigo-500/40 bg-slate-900 px-4 py-2.5 text-xs text-slate-100 shadow-2xl">
+          <span>
+            Sending &ldquo;<strong>{pendingUndoSend.subject}</strong>&rdquo;...
+          </span>
+          <button
+            type="button"
+            onClick={() => void cancelPendingUndoSend()}
+            className="flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 font-semibold text-white hover:bg-indigo-500"
+          >
+            <RotateCcw className="h-3 w-3" />
+            Undo Send
+          </button>
+        </div>
+      )}
 
       {toasts.length > 0 && (
         <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2">

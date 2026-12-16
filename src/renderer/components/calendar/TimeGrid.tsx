@@ -9,6 +9,20 @@ interface TimeGridProps {
   events: ExpandedEventOccurrence[];
   onSlotClick: (startIso: string, endIso: string) => void;
   onEventClick: (event: ExpandedEventOccurrence) => void;
+  onEventReschedule?: (event: ExpandedEventOccurrence, newStartIso: string, newEndIso: string) => void;
+  onThreadDropOnSlot?: (
+    threadPayload: {
+      threadId: string;
+      accountId: string;
+      subject: string;
+      snippet: string;
+      fromName: string;
+      fromEmail: string;
+      latestMessageId: string;
+    },
+    startIso: string,
+    endIso: string
+  ) => void;
 }
 
 const HOURS = Array.from({ length: 24 }, (_, i) => i); // Full 24h day (00:00 -> 23:00)
@@ -105,7 +119,9 @@ export function TimeGrid({
   anchorDate,
   events,
   onSlotClick,
-  onEventClick
+  onEventClick,
+  onEventReschedule,
+  onThreadDropOnSlot
 }: TimeGridProps): React.ReactElement {
   const now = new Date();
 
@@ -322,10 +338,44 @@ export function TimeGrid({
 
               return (
                 <div key={day.toISOString()} className="relative">
-                  {/* Clickable Hour Slots */}
+                  {/* Clickable & Droppable Hour Slots */}
                   {HOURS.map((hour) => (
                     <div
                       key={hour}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const s = new Date(day);
+                        s.setHours(hour, 0, 0, 0);
+                        const defaultEnd = new Date(day);
+                        defaultEnd.setHours(hour + 1, 0, 0, 0);
+
+                        const threadJson = e.dataTransfer.getData('application/x-meridian-thread');
+                        if (threadJson && onThreadDropOnSlot) {
+                          try {
+                            onThreadDropOnSlot(JSON.parse(threadJson), s.toISOString(), defaultEnd.toISOString());
+                          } catch {
+                            // Ignore malformed drag payload
+                          }
+                          return;
+                        }
+
+                        const occId = e.dataTransfer.getData('application/x-meridian-event');
+                        if (occId && onEventReschedule) {
+                          const dragged = events.find((ev) => ev.occurrenceId === occId);
+                          if (dragged) {
+                            const origDurationMs = Math.max(
+                              30 * 60_000,
+                              new Date(dragged.endAt).getTime() - new Date(dragged.startAt).getTime()
+                            );
+                            const movedEnd = new Date(s.getTime() + origDurationMs);
+                            onEventReschedule(dragged, s.toISOString(), movedEnd.toISOString());
+                          }
+                        }
+                      }}
                       onClick={() => {
                         const s = new Date(day);
                         s.setHours(hour, 0, 0, 0);
@@ -357,11 +407,16 @@ export function TimeGrid({
                       <button
                         key={event.occurrenceId}
                         type="button"
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('application/x-meridian-event', event.occurrenceId);
+                          e.dataTransfer.effectAllowed = 'move';
+                        }}
                         onClick={(e) => {
                           e.stopPropagation();
                           onEventClick(event);
                         }}
-                        className="absolute z-10 overflow-hidden rounded-lg border px-2 py-1 text-left shadow-sm transition hover:brightness-110"
+                        className="group/ev absolute z-10 overflow-hidden rounded-lg border px-2 py-1 text-left shadow-sm transition hover:brightness-110"
                         style={{
                           top: topPx + 1,
                           height: heightPx - 2,
@@ -387,6 +442,21 @@ export function TimeGrid({
                         <div className="truncate text-[10px] text-slate-300">
                           {formatTimeRange(event.startAt, event.endAt)}
                         </div>
+                        {onEventReschedule && (
+                          <span
+                            title="Extend +30 min"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const nextEnd = new Date(
+                                new Date(event.endAt).getTime() + 30 * 60_000
+                              ).toISOString();
+                              onEventReschedule(event, event.startAt, nextEnd);
+                            }}
+                            className="absolute bottom-0 left-0 right-0 hidden h-2 cursor-ns-resize items-center justify-center bg-white/15 text-[8px] font-bold text-white/90 group-hover/ev:flex"
+                          >
+                            +30m
+                          </span>
+                        )}
                       </button>
                     );
                   })}

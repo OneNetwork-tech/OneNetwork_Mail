@@ -7,7 +7,9 @@ import { TimeGrid } from '../calendar/TimeGrid';
 export function SplitWorkspace(): React.ReactElement {
   const calendarAnchorDate = useAppStore((s) => s.calendarAnchorDate);
   const events = useAppStore((s) => s.events);
+  const calendars = useAppStore((s) => s.calendars);
   const openEventEditor = useAppStore((s) => s.openEventEditor);
+  const rescheduleEvent = useAppStore((s) => s.rescheduleEvent);
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -20,7 +22,7 @@ export function SplitWorkspace(): React.ReactElement {
           className="flex h-11 shrink-0 items-center justify-between border-b px-4 text-xs font-semibold"
           style={{ backgroundColor: 'var(--bg-panel)' }}
         >
-          <span>Live Day Schedule — All Accounts</span>
+          <span>Live Day Schedule — Drop emails here to time-block</span>
           <span className="text-slate-400">{calendarAnchorDate}</span>
         </div>
         <TimeGrid
@@ -28,6 +30,24 @@ export function SplitWorkspace(): React.ReactElement {
           anchorDate={calendarAnchorDate}
           events={events}
           onSlotClick={(startAt, endAt) => openEventEditor({ startAt, endAt })}
+          onEventReschedule={(ev, newStart, newEnd) => void rescheduleEvent(ev, newStart, newEnd)}
+          onThreadDropOnSlot={(thread, startAt, endAt) => {
+            const targetCal =
+              calendars.find((c) => c.accountId === thread.accountId && !c.readOnly) ??
+              calendars.find((c) => !c.readOnly);
+            openEventEditor({
+              accountId: targetCal?.accountId ?? thread.accountId,
+              calendarId: targetCal?.id ?? '',
+              title: thread.subject.replace(/^(Re:|Fwd:)\s*/i, ''),
+              description: `Time-blocked from email by ${thread.fromName || thread.fromEmail}:\n\n${thread.snippet}`,
+              startAt,
+              endAt,
+              attendees: thread.fromEmail
+                ? [{ name: thread.fromName, email: thread.fromEmail, status: 'needs_action' }]
+                : [],
+              sourceMessageId: thread.latestMessageId
+            });
+          }}
           onEventClick={(ev) =>
             openEventEditor({
               id: ev.eventId,
@@ -43,7 +63,8 @@ export function SplitWorkspace(): React.ReactElement {
               rrule: ev.rrule,
               attendees: ev.attendees,
               reminderMinutes: ev.reminderMinutes,
-              sourceMessageId: ev.sourceMessageId
+              sourceMessageId: ev.sourceMessageId,
+              occurrenceOriginalStartAt: ev.isRecurring ? ev.startAt : undefined
             })
           }
         />

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { ExternalLink, Mail, Trash2, X } from 'lucide-react';
+import { ExternalLink, Mail, Sparkles, Trash2, X } from 'lucide-react';
+import type { MeetingBriefResult, MeetingPrepContext } from '../../../shared/types';
 import { useAppStore } from '../../store/appStore';
 
 function toLocalDateTimeInput(iso?: string): string {
@@ -26,6 +27,10 @@ export function EventEditorModal(): React.ReactElement | null {
   const accounts = useAppStore((s) => s.accounts);
   const saveEvent = useAppStore((s) => s.saveEvent);
   const deleteEvent = useAppStore((s) => s.deleteEvent);
+  const saveOccurrenceException = useAppStore((s) => s.saveOccurrenceException);
+  const deleteOccurrence = useAppStore((s) => s.deleteOccurrence);
+  const setActiveView = useAppStore((s) => s.setActiveView);
+  const selectThread = useAppStore((s) => s.selectThread);
 
   const [title, setTitle] = useState('');
   const [calendarId, setCalendarId] = useState('');
@@ -38,11 +43,17 @@ export function EventEditorModal(): React.ReactElement | null {
   const [rrule, setRrule] = useState('');
   const [attendeesStr, setAttendeesStr] = useState('');
   const [reminderMinutes, setReminderMinutes] = useState<number>(15);
+  const [editScope, setEditScope] = useState<'series' | 'occurrence'>('series');
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [meetingPrep, setMeetingPrep] = useState<MeetingPrepContext | null>(null);
+  const [meetingBrief, setMeetingBrief] = useState<MeetingBriefResult | null>(null);
+  const [briefLoading, setBriefLoading] = useState(false);
 
   useEffect(() => {
     if (!draft) return;
     setValidationError(null);
+    setEditScope('series');
+    setMeetingBrief(null);
     setTitle(draft.title ?? '');
     const allCals = useAppStore.getState().calendars;
     const defaultCal =
@@ -51,15 +62,22 @@ export function EventEditorModal(): React.ReactElement | null {
       allCals[0]?.id ||
       '';
     setCalendarId(defaultCal);
-    setStartStr(toLocalDateTimeInput(draft.startAt));
+    setStartStr(toLocalDateTimeInput(draft.occurrenceOriginalStartAt ?? draft.startAt));
     setEndStr(toLocalDateTimeInput(draft.endAt));
     setIsAllDay(Boolean(draft.isAllDay));
     setLocation(draft.location ?? '');
     setMeetingUrl(draft.meetingUrl ?? '');
     setDescription(draft.description ?? '');
     setRrule(draft.rrule ?? '');
-    setAttendeesStr((draft.attendees ?? []).map((a) => a.email).join(', '));
+    const emails = (draft.attendees ?? []).map((a) => a.email);
+    setAttendeesStr(emails.join(', '));
     setReminderMinutes(draft.reminderMinutes ?? 15);
+
+    if (emails.length > 0 && window.meridian?.getMeetingPrep) {
+      void window.meridian.getMeetingPrep(emails).then((prep) => setMeetingPrep(prep));
+    } else {
+      setMeetingPrep(null);
+    }
   }, [draft]);
 
   if (!draft) return null;
@@ -67,6 +85,22 @@ export function EventEditorModal(): React.ReactElement | null {
   const writableCalendars = calendars.filter((c) => !c.readOnly);
   const selectedCal = calendars.find((c) => c.id === calendarId);
   const isReadOnly = Boolean(selectedCal?.readOnly);
+  const isRecurringOccurrenceEdit = Boolean(draft.id && draft.rrule && draft.occurrenceOriginalStartAt);
+
+  const handleGenerateBrief = async (): Promise<void> => {
+    if (!window.meridian?.generateMeetingBrief) return;
+    const emails = attendeesStr
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    setBriefLoading(true);
+    try {
+      const brief = await window.meridian.generateMeetingBrief(title || 'Meeting', emails);
+      setMeetingBrief(brief);
+    } finally {
+      setBriefLoading(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
@@ -90,8 +124,8 @@ export function EventEditorModal(): React.ReactElement | null {
       .filter(Boolean)
       .map((email) => ({ email, status: 'needs_action' as const }));
 
-    await saveEvent({
-      id: draft.id,
+    const payload = {
+      id: editScope === 'occurrence' ? undefined : draft.id,
       accountId: selectedCal.accountId,
       calendarId: selectedCal.id,
       title: title.trim(),
@@ -101,11 +135,26 @@ export function EventEditorModal(): React.ReactElement | null {
       startAt: startDate.toISOString(),
       endAt: endDate.toISOString(),
       isAllDay,
-      rrule: rrule || null,
+      rrule: editScope === 'occurrence' ? null : rrule || null,
       attendees,
       reminderMinutes,
       sourceMessageId: draft.sourceMessageId ?? null
-    });
+    };
+
+    if (isRecurringOccurrenceEdit && editScope === 'occurrence') {
+      await saveOccurrenceException(draft.id!, draft.occurrenceOriginalStartAt!, payload);
+    } else {
+      await saveEvent(payload);
+    }
+  };
+
+  const handleDelete = async (): Promise<void> => {
+    if (!draft.id) return;
+    if (isRecurringOccurrenceEdit && editScope === 'occurrence') {
+      await deleteOccurrence(draft.id, draft.occurrenceOriginalStartAt!);
+    } else {
+      await deleteEvent(draft.id);
+    }
   };
 
   return (
@@ -116,7 +165,7 @@ export function EventEditorModal(): React.ReactElement | null {
       <div
         role="dialog"
         aria-label={draft.id ? 'Edit Event' : 'New Event'}
-        className="w-full max-w-lg rounded-2xl border shadow-2xl"
+        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border shadow-2xl"
         style={{ backgroundColor: 'var(--bg-panel)' }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -133,6 +182,32 @@ export function EventEditorModal(): React.ReactElement | null {
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5 p-5 text-xs">
+          {isRecurringOccurrenceEdit && (
+            <div className="flex items-center gap-4 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3 py-2">
+              <span className="font-semibold text-indigo-300">Recurring Scope:</span>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="radio"
+                  name="rec-scope"
+                  checked={editScope === 'occurrence'}
+                  onChange={() => setEditScope('occurrence')}
+                  className="accent-indigo-600"
+                />
+                This occurrence only
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="radio"
+                  name="rec-scope"
+                  checked={editScope === 'series'}
+                  onChange={() => setEditScope('series')}
+                  className="accent-indigo-600"
+                />
+                All events in series
+              </label>
+            </div>
+          )}
+
           <div>
             <label htmlFor="event-title" className="mb-1 block font-medium text-slate-400">
               Event Title
@@ -181,7 +256,8 @@ export function EventEditorModal(): React.ReactElement | null {
                 id="event-rrule"
                 value={rrule}
                 onChange={(e) => setRrule(e.target.value)}
-                className="h-9 w-full rounded-lg border px-2.5 outline-none focus:border-indigo-500"
+                disabled={editScope === 'occurrence'}
+                className="h-9 w-full rounded-lg border px-2.5 outline-none focus:border-indigo-500 disabled:opacity-50"
                 style={{ backgroundColor: 'var(--bg-app)' }}
               >
                 {RRULE_OPTIONS.map((opt) => (
@@ -321,6 +397,51 @@ export function EventEditorModal(): React.ReactElement | null {
             />
           </div>
 
+          {/* Meeting Prep: Recent Attendee Emails + AI Brief */}
+          {meetingPrep && meetingPrep.recentEmails.length > 0 && (
+            <div className="space-y-2 rounded-xl border p-3" style={{ backgroundColor: 'var(--bg-app)' }}>
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 font-semibold text-indigo-400">
+                  <Mail className="h-3.5 w-3.5" />
+                  Meeting Prep ({meetingPrep.recentEmails.length} recent attendee emails)
+                </span>
+                <button
+                  type="button"
+                  disabled={briefLoading}
+                  onClick={() => void handleGenerateBrief()}
+                  className="flex items-center gap-1 rounded-md bg-indigo-600/15 px-2 py-1 text-[11px] font-medium text-indigo-300 hover:bg-indigo-600 hover:text-white"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  {briefLoading ? 'Preparing...' : 'AI Brief'}
+                </button>
+              </div>
+              {meetingBrief && (
+                <p className="rounded-lg bg-indigo-500/10 p-2 text-slate-200">
+                  {meetingBrief.summary}
+                </p>
+              )}
+              <div className="space-y-1">
+                {meetingPrep.recentEmails.slice(0, 3).map((em) => (
+                  <button
+                    key={em.id}
+                    type="button"
+                    onClick={() => {
+                      closeEventEditor();
+                      setActiveView('mail');
+                      void selectThread(em.threadId);
+                    }}
+                    className="w-full rounded-lg border px-2.5 py-1.5 text-left transition hover:border-indigo-500/50"
+                  >
+                    <div className="truncate font-medium">{em.subject}</div>
+                    <div className="truncate text-[11px] text-slate-400">
+                      {em.fromName}: {em.snippet}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {draft.sourceMessageId && (
             <div className="flex items-center gap-2 rounded-lg bg-indigo-500/10 px-3 py-2 text-indigo-400">
               <Mail className="h-3.5 w-3.5" />
@@ -344,7 +465,7 @@ export function EventEditorModal(): React.ReactElement | null {
             {draft.id && !isReadOnly ? (
               <button
                 type="button"
-                onClick={() => void deleteEvent(draft.id!)}
+                onClick={() => void handleDelete()}
                 className="flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-rose-400 hover:bg-rose-500/10"
               >
                 <Trash2 className="h-3.5 w-3.5" />

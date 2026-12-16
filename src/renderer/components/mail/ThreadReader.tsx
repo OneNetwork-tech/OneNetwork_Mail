@@ -6,19 +6,24 @@ import {
   Check,
   Clock,
   Download,
+  ExternalLink,
+  FolderOpen,
   Forward,
   HelpCircle,
   MailOpen,
+  MailX,
   Paperclip,
   Pin,
   Reply,
   ReplyAll,
   Send,
   ShieldAlert,
+  Sparkles,
   Star,
   Trash2,
   X
 } from 'lucide-react';
+import type { AiSummaryResult } from '../../../shared/types';
 import { useAppStore } from '../../store/appStore';
 import { SnoozePopover } from './SnoozePopover';
 
@@ -45,6 +50,9 @@ export function ThreadReader(): React.ReactElement {
   const [showSnooze, setShowSnooze] = useState(false);
   const [quickReplyText, setQuickReplyText] = useState('');
   const [sendingQuickReply, setSendingQuickReply] = useState(false);
+  const [aiSummary, setAiSummary] = useState<AiSummaryResult | null>(null);
+  const [aiSummaryThreadId, setAiSummaryThreadId] = useState<string | null>(null);
+  const [summarizing, setSummarizing] = useState(false);
 
   const latest = activeMessages[activeMessages.length - 1];
   const account = useMemo(
@@ -71,6 +79,29 @@ export function ThreadReader(): React.ReactElement {
   }
 
   const totalBlockedRemote = activeMessages.reduce((sum, m) => sum + m.blockedRemoteCount, 0);
+  const firstBlockedSender =
+    activeMessages.find((m) => m.blockedRemoteCount > 0)?.fromEmail ?? latest.fromEmail;
+  const unsubscribeMsg = activeMessages.find((m) => Boolean(m.listUnsubscribeUrl));
+  const currentSummary = aiSummaryThreadId === activeThreadId ? aiSummary : null;
+
+  const handleSummarize = async (): Promise<void> => {
+    if (!window.meridian?.summarizeThread) return;
+    setSummarizing(true);
+    try {
+      const res = await window.meridian.summarizeThread(activeThreadId);
+      setAiSummary(res);
+      setAiSummaryThreadId(activeThreadId);
+    } finally {
+      setSummarizing(false);
+    }
+  };
+
+  const handleUnsubscribe = async (messageId: string): Promise<void> => {
+    const res = await window.meridian?.unsubscribeMessage?.(messageId);
+    if (res) {
+      pushToast({ tone: res.ok ? 'success' : 'error', title: res.message });
+    }
+  };
 
   const handleQuickReply = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
@@ -127,6 +158,27 @@ export function ThreadReader(): React.ReactElement {
         </div>
 
         <div className="relative flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            disabled={summarizing}
+            onClick={() => void handleSummarize()}
+            className="flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium text-indigo-400 transition hover:border-indigo-500/60"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            {summarizing ? 'Summarizing...' : 'AI Summary'}
+          </button>
+
+          {unsubscribeMsg && (
+            <button
+              type="button"
+              onClick={() => void handleUnsubscribe(unsubscribeMsg.id)}
+              className="flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-300 transition hover:bg-amber-500/20"
+            >
+              <MailX className="h-3.5 w-3.5" />
+              Unsubscribe
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => openEventFromMessage(latest)}
@@ -212,12 +264,39 @@ export function ThreadReader(): React.ReactElement {
             </button>
             <button
               type="button"
-              onClick={() => void trustSender(latest.fromEmail, true)}
+              onClick={() => void trustSender(firstBlockedSender, true)}
               className="rounded-md border border-amber-400/40 px-2.5 py-1 font-medium hover:bg-amber-500/20"
             >
               Always trust sender
             </button>
           </div>
+        </div>
+      )}
+
+      {/* AI Thread Summary Card */}
+      {currentSummary && (
+        <div className="border-b bg-indigo-500/10 px-5 py-3 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-1.5 font-semibold text-indigo-300">
+              <Sparkles className="h-3.5 w-3.5" />
+              Thread Brief {currentSummary.usedLocalFallback ? '(Offline Local)' : '(AI)'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setAiSummaryThreadId(null)}
+              className="text-slate-400 hover:text-slate-200"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <p className="mt-1.5 text-slate-200">{currentSummary.summary}</p>
+          {currentSummary.actionItems.length > 0 && (
+            <ul className="mt-2 list-disc space-y-0.5 pl-4 text-slate-300">
+              {currentSummary.actionItems.map((item, i) => (
+                <li key={i}>{item}</li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 
@@ -379,29 +458,55 @@ export function ThreadReader(): React.ReactElement {
                 dangerouslySetInnerHTML={{ __html: safeHtml }}
               />
 
-              {/* Lazy-Download Attachments */}
+              {/* Lazy-Download & Native Open Attachments */}
               {msg.attachments.length > 0 && (
                 <div className="mt-4 flex flex-wrap gap-2 border-t pt-3">
                   {msg.attachments.map((att) => (
-                    <button
+                    <div
                       key={att.id}
-                      type="button"
-                      onClick={async () => {
-                        const downloaded = await window.meridian.downloadAttachment(att.id);
-                        pushToast({
-                          tone: 'success',
-                          title: `Cached ${downloaded.filename}`,
-                          detail: downloaded.localPath ?? undefined
-                        });
-                      }}
-                      className="flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition hover:border-indigo-500/50"
+                      className="flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs"
                       style={{ backgroundColor: 'var(--bg-panel)' }}
                     >
                       <Paperclip className="h-3.5 w-3.5 text-indigo-400" />
                       <span className="font-medium">{att.filename}</span>
                       <span className="text-slate-500">{formatBytes(att.sizeBytes)}</span>
-                      <Download className="h-3 w-3 text-slate-400" />
-                    </button>
+                      <button
+                        type="button"
+                        title="Download attachment"
+                        onClick={async () => {
+                          const downloaded = await window.meridian.downloadAttachment(att.id);
+                          await useAppStore.getState().selectThread(activeThreadId);
+                          pushToast({
+                            tone: 'success',
+                            title: `Saved ${downloaded.filename}`,
+                            detail: downloaded.localPath ?? undefined
+                          });
+                        }}
+                        className="rounded p-1 text-slate-400 hover:bg-slate-500/15 hover:text-indigo-400"
+                      >
+                        <Download className="h-3 w-3" />
+                      </button>
+                      {att.isDownloaded && (
+                        <>
+                          <button
+                            type="button"
+                            title="Open file"
+                            onClick={() => void window.meridian?.openAttachment?.(att.id)}
+                            className="rounded p-1 text-emerald-400 hover:bg-emerald-500/15"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Show in Explorer"
+                            onClick={() => void window.meridian?.revealAttachment?.(att.id)}
+                            className="rounded p-1 text-slate-400 hover:bg-slate-500/15"
+                          >
+                            <FolderOpen className="h-3 w-3" />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   ))}
                 </div>
               )}
