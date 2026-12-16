@@ -1,0 +1,399 @@
+export type ProviderType =
+  | 'demo'
+  | 'imap_smtp'
+  | 'caldav_only'
+  | 'ics_feed'
+  | 'google_oauth'
+  | 'microsoft_oauth';
+
+export interface AccountCapabilities {
+  mail: boolean;
+  calendar: boolean;
+}
+
+export interface ImapConfig {
+  host: string;
+  port: number;
+  secure: boolean;
+  username: string;
+}
+
+export interface SmtpConfig {
+  host: string;
+  port: number;
+  secure: boolean;
+  username: string;
+}
+
+export interface CalDavConfig {
+  serverUrl: string;
+  username: string;
+}
+
+export interface AccountConfig {
+  imap?: ImapConfig;
+  smtp?: SmtpConfig;
+  caldav?: CalDavConfig;
+  icsFeedUrl?: string;
+  oauthProvider?: 'google' | 'microsoft';
+  microsoftTenant?: string;
+  presetId?: string;
+}
+
+export interface OAuthTokens {
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt: number;
+  scope?: string;
+}
+
+export interface AccountSecretBundle {
+  imapPassword?: string;
+  smtpPassword?: string;
+  caldavPassword?: string;
+  oauthTokens?: OAuthTokens;
+}
+
+export interface Account {
+  id: string;
+  name: string;
+  email: string;
+  providerType: ProviderType;
+  capabilities: AccountCapabilities;
+  color: string;
+  avatarInitials: string;
+  config: AccountConfig;
+  credentialRef: string | null;
+  syncEnabled: boolean;
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+}
+
+export interface AccountInput {
+  id?: string;
+  name: string;
+  email: string;
+  providerType: ProviderType;
+  capabilities: AccountCapabilities;
+  color: string;
+  avatarInitials?: string;
+  config: AccountConfig;
+  secrets?: AccountSecretBundle;
+  syncEnabled?: boolean;
+}
+
+export type FolderRole = 'inbox' | 'sent' | 'drafts' | 'archive' | 'trash' | 'spam' | 'custom';
+
+export interface Folder {
+  id: string;
+  accountId: string;
+  remoteId: string;
+  name: string;
+  role: FolderRole;
+  unreadCount: number;
+  totalCount: number;
+  syncCursor: string | null;
+}
+
+export interface EmailAddress {
+  name?: string;
+  email: string;
+}
+
+export type RsvpStatus = 'accepted' | 'tentative' | 'declined' | 'needs_action';
+
+export interface Message {
+  id: string;
+  accountId: string;
+  folderId: string;
+  remoteUid: string | null;
+  messageIdHeader: string | null;
+  threadId: string;
+  subject: string;
+  fromName: string;
+  fromEmail: string;
+  to: EmailAddress[];
+  cc: EmailAddress[];
+  bcc: EmailAddress[];
+  snippet: string;
+  bodyText: string;
+  bodyHtml: string;
+  date: string;
+  isRead: boolean;
+  isStarred: boolean;
+  isPinned: boolean;
+  isFocused: boolean;
+  isArchived: boolean;
+  isTrashed: boolean;
+  isDraft: boolean;
+  snoozedUntil: string | null;
+  hasAttachments: boolean;
+  icsPayload: string | null;
+  icsRsvpStatus: RsvpStatus | null;
+  createdAt: string;
+}
+
+export interface SanitizedMessage extends Message {
+  sanitizedHtml: string;
+  blockedRemoteCount: number;
+  senderTrusted: boolean;
+  attachments: Attachment[];
+}
+
+export interface ThreadSummary {
+  threadId: string;
+  accountId: string;
+  accountColor: string;
+  accountEmail: string;
+  subject: string;
+  snippet: string;
+  latestDate: string;
+  participants: EmailAddress[];
+  messageCount: number;
+  unreadCount: number;
+  isStarred: boolean;
+  isPinned: boolean;
+  isFocused: boolean;
+  isArchived: boolean;
+  isTrashed: boolean;
+  isDraft: boolean;
+  snoozedUntil: string | null;
+  hasAttachments: boolean;
+  hasInvite: boolean;
+  latestMessageId: string;
+}
+
+export interface Attachment {
+  id: string;
+  messageId: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  localPath: string | null;
+  contentId: string | null;
+  isDownloaded: boolean;
+}
+
+export interface Calendar {
+  id: string;
+  accountId: string;
+  remoteId: string;
+  name: string;
+  color: string;
+  isVisible: boolean;
+  isPrimary: boolean;
+  readOnly: boolean;
+  ctag: string | null;
+}
+
+export interface EventAttendee {
+  name?: string;
+  email: string;
+  status: RsvpStatus;
+  organizer?: boolean;
+}
+
+export type EventStatus = 'confirmed' | 'tentative' | 'cancelled';
+
+export interface CalendarEvent {
+  id: string;
+  accountId: string;
+  calendarId: string;
+  remoteUid: string | null;
+  etag: string | null;
+  title: string;
+  description: string;
+  location: string;
+  meetingUrl: string | null;
+  startAt: string;
+  endAt: string;
+  isAllDay: boolean;
+  timezone: string;
+  rrule: string | null;
+  status: EventStatus;
+  rsvpStatus: RsvpStatus;
+  attendees: EventAttendee[];
+  reminderMinutes: number | null;
+  sourceMessageId: string | null;
+  updatedAt: string;
+}
+
+export interface ExpandedEventOccurrence {
+  occurrenceId: string;
+  eventId: string;
+  accountId: string;
+  calendarId: string;
+  calendarColor: string;
+  calendarName: string;
+  accountName: string;
+  title: string;
+  description: string;
+  location: string;
+  meetingUrl: string | null;
+  startAt: string;
+  endAt: string;
+  isAllDay: boolean;
+  isRecurring: boolean;
+  rrule: string | null;
+  status: EventStatus;
+  rsvpStatus: RsvpStatus;
+  attendees: EventAttendee[];
+  reminderMinutes: number | null;
+  sourceMessageId: string | null;
+  conflictCount: number;
+  conflictingEventIds: string[];
+}
+
+export type OutboxEntityType = 'mail' | 'event' | 'rsvp';
+
+export interface OutboxMutation {
+  id: string;
+  accountId: string;
+  entityType: OutboxEntityType;
+  action: string;
+  payload: Record<string, unknown>;
+  attempts: number;
+  lastError: string | null;
+  nextRetryAt: string;
+  createdAt: string;
+}
+
+export interface SenderSummary {
+  email: string;
+  name: string;
+  messageCount: number;
+  lastInteractionAt: string;
+  accountIds: string[];
+  isTrusted: boolean;
+}
+
+export type MailSmartView =
+  | 'unified_inbox'
+  | 'pinned'
+  | 'snoozed'
+  | 'sent'
+  | 'drafts'
+  | 'archive'
+  | 'trash'
+  | 'folder';
+
+export type MailFilterMode = 'all' | 'focused' | 'other' | 'unread' | 'attachments';
+
+export interface ThreadListQuery {
+  smartView: MailSmartView;
+  folderId?: string;
+  accountIds?: string[];
+  filterMode?: MailFilterMode;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface SendMailInput {
+  accountId: string;
+  to: EmailAddress[];
+  cc?: EmailAddress[];
+  bcc?: EmailAddress[];
+  subject: string;
+  bodyHtml: string;
+  bodyText: string;
+  inReplyToThreadId?: string;
+  draftId?: string;
+  attachments?: Array<{ filename: string; path: string; mimeType?: string }>;
+}
+
+export interface SaveDraftInput {
+  id?: string;
+  accountId: string;
+  to: EmailAddress[];
+  cc?: EmailAddress[];
+  bcc?: EmailAddress[];
+  subject: string;
+  bodyHtml: string;
+  bodyText: string;
+  threadId?: string;
+}
+
+export interface SaveEventInput {
+  id?: string;
+  accountId: string;
+  calendarId: string;
+  title: string;
+  description?: string;
+  location?: string;
+  meetingUrl?: string | null;
+  startAt: string;
+  endAt: string;
+  isAllDay?: boolean;
+  timezone?: string;
+  rrule?: string | null;
+  status?: EventStatus;
+  rsvpStatus?: RsvpStatus;
+  attendees?: EventAttendee[];
+  reminderMinutes?: number | null;
+  sourceMessageId?: string | null;
+}
+
+export interface AppSettings {
+  theme: 'dark' | 'light';
+  density: 'comfortable' | 'compact';
+  syncIntervalMinutes: number;
+  syncWindowDays: number;
+  syncMaxMessagesPerFolder: number;
+  closeToTray: boolean;
+  blockRemoteImagesByDefault: boolean;
+  googleClientId: string;
+  googleClientSecretConfigured: boolean;
+  microsoftClientId: string;
+  microsoftTenant: string;
+}
+
+export interface UpdateSettingsInput extends Partial<Omit<AppSettings, 'googleClientSecretConfigured'>> {
+  googleClientSecret?: string;
+}
+
+export interface SyncStatusEvent {
+  accountId: string | 'all';
+  state: 'idle' | 'syncing' | 'error' | 'reauth_required';
+  message?: string;
+  lastSyncedAt?: string;
+}
+
+export interface SyncConflictEvent {
+  accountId: string;
+  entityType: 'event';
+  entityId: string;
+  title: string;
+  message: string;
+  localCopy: Record<string, unknown>;
+}
+
+export interface UnifiedSearchResults {
+  messages: ThreadSummary[];
+  events: CalendarEvent[];
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  mailOk?: boolean;
+  calendarOk?: boolean;
+  error?: string;
+}
+
+export interface ParsedIcsEvent {
+  uid: string;
+  sequence: number;
+  title: string;
+  description: string;
+  location: string;
+  meetingUrl: string | null;
+  startAt: string;
+  endAt: string;
+  isAllDay: boolean;
+  rrule: string | null;
+  organizerEmail: string | null;
+  organizerName: string | null;
+  attendees: EventAttendee[];
+  method: string | null;
+}
