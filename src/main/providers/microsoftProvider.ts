@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import type {
+  Attachment,
   OAuthTokens,
   OutboxMutation,
   RsvpStatus,
@@ -142,14 +143,17 @@ export class MicrosoftProvider implements ProviderAdapter {
     });
 
     const top = Math.min(settings.syncMaxMessagesPerFolder, 100);
-    const res = await this.fetchImpl(
-      `https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=${top}&$orderby=receivedDateTime desc`,
-      { headers: { Authorization: `Bearer ${token}` } }
-    );
+    const delta = ctx.accountsRepo.getSyncDelta(ctx.account.id);
+    const url =
+      delta.graphMailDeltaLink ||
+      `https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$top=${top}&$orderby=receivedDateTime desc`;
+
+    const res = await this.fetchImpl(url, { headers: { Authorization: `Bearer ${token}` } });
     if (res.status === 401) throw new ReauthRequiredError();
     if (!res.ok) throw new Error(`Microsoft Graph mail sync failed (${res.status})`);
 
     const data = (await res.json()) as {
+      '@odata.deltaLink'?: string;
       value?: Array<{
         id: string;
         conversationId?: string;
@@ -215,7 +219,32 @@ export class MicrosoftProvider implements ProviderAdapter {
       added += 1;
     }
 
+    if (data['@odata.deltaLink']) {
+      ctx.accountsRepo.setSyncDelta(ctx.account.id, {
+        graphMailDeltaLink: data['@odata.deltaLink']
+      });
+    }
+
     return { added };
+  }
+
+  async downloadAttachment(
+    ctx: ProviderContext,
+    message: { remoteUid: string | null },
+    attachment: Attachment
+  ): Promise<Buffer | null> {
+    if (!message.remoteUid || !attachment.remotePartId) return null;
+    const token = await this.ensureAccessToken(ctx);
+    const res = await this.fetchImpl(
+      `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(
+        message.remoteUid
+      )}/attachments/${encodeURIComponent(attachment.remotePartId)}/$value`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (res.status === 401) throw new ReauthRequiredError();
+    if (!res.ok) return null;
+    const arr = await res.arrayBuffer();
+    return Buffer.from(arr);
   }
 
   async syncCalendar(ctx: ProviderContext): Promise<SyncResult> {

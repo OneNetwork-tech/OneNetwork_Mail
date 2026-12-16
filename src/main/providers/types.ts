@@ -2,6 +2,7 @@ import type {
   Account,
   AccountInput,
   AccountSecretBundle,
+  Attachment,
   CalendarEvent,
   ConnectionTestResult,
   OutboxMutation,
@@ -66,6 +67,12 @@ export interface ProviderAdapter {
   ): Promise<void>;
   saveRemoteEvent?(ctx: ProviderContext, event: CalendarEvent, input?: SaveEventInput): Promise<CalendarEvent>;
   deleteRemoteEvent?(ctx: ProviderContext, event: CalendarEvent): Promise<void>;
+  downloadAttachment?(
+    ctx: ProviderContext,
+    message: { remoteUid: string | null; folderId?: string },
+    attachment: Attachment
+  ): Promise<Buffer | null>;
+  startIdleWatcher?(ctx: ProviderContext, onNewMail: () => void): () => void;
   applyOutboxMutation?(mutation: OutboxMutation, ctx: ProviderContext): Promise<void>;
   testConnection?(input: AccountInput): Promise<ConnectionTestResult>;
 }

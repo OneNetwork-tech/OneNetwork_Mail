@@ -1,11 +1,12 @@
 import { randomUUID } from 'crypto';
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { basename, join } from 'path';
-import { app, dialog, ipcMain, shell } from 'electron';
+import { app, type BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { IPC_CHANNELS, type MessageFlagPatch } from '../../shared/ipc';
 import type {
   Account,
   AccountInput,
+  MailRuleInput,
   RsvpStatus,
   SanitizedMessage,
   SaveDraftInput,
@@ -14,21 +15,31 @@ import type {
   ThreadListQuery,
   UpdateSettingsInput
 } from '../../shared/types';
-import type { AccountsRepo } from '../db/accountsRepo';
+import { type AccountsRepo, redactAccountForIpc } from '../db/accountsRepo';
 import type { CalendarsRepo } from '../db/calendarsRepo';
 import type { MessagesRepo } from '../db/messagesRepo';
 import type { OutboxRepo } from '../db/outboxRepo';
+import type { RulesRepo } from '../db/rulesRepo';
+import type { ScheduledSendRepo } from '../db/scheduledSendRepo';
 import type { SettingsRepo } from '../db/settingsRepo';
+import {
+  draftReplyAssistant,
+  generateMeetingBrief,
+  summarizeThreadAssistant,
+  type AiRuntimeConfig
+} from '../domain/aiAssistant';
 import { detectConflicts } from '../domain/conflictDetector';
+import { findFreeSlots, formatFreeSlotsText } from '../domain/freeSlots';
 import { exportEventsToIcs, parseIcsEvents } from '../domain/icsService';
 import { expandEventsInRange } from '../domain/recurrence';
-import { sanitizeEmailHtml } from '../domain/sanitizer';
+import { resolveInlineCidImages, sanitizeEmailHtml, type InlineCidAsset } from '../domain/sanitizer';
+import { executeOneClickUnsubscribe } from '../domain/unsubscribe';
 import { removeDemoAccounts, resetDemoWorkspace } from '../providers/demoProvider';
 import type { CalDavProvider } from '../providers/calDavProvider';
 import type { GoogleProvider } from '../providers/googleProvider';
 import type { ImapSmtpProvider } from '../providers/imapSmtpProvider';
 import type { MicrosoftProvider } from '../providers/microsoftProvider';
-import type { ProviderAdapter } from '../providers/types';
+import type { ProviderAdapter, ProviderContext } from '../providers/types';
 import type { CredentialStore } from '../security/credentialStore';
 import type { SyncManager } from '../sync/syncManager';
 
@@ -37,6 +48,8 @@ export interface IpcDependencies {
   messagesRepo: MessagesRepo;
   calendarsRepo: CalendarsRepo;
   outboxRepo: OutboxRepo;
+  rulesRepo: RulesRepo;
+  scheduledSendRepo: ScheduledSendRepo;
   settingsRepo: SettingsRepo;
   credentialStore: CredentialStore;
   syncManager: SyncManager;
@@ -45,19 +58,135 @@ export interface IpcDependencies {
   googleProvider: GoogleProvider;
   microsoftProvider: MicrosoftProvider;
   resolveAdapter: (account: Account) => ProviderAdapter | null;
-  onSettingsChanged: (closeToTray: boolean) => void;
+  getWindow: () => BrowserWindow | null;
+  onSettingsChanged: (opts: { closeToTray: boolean; startWithWindows?: boolean }) => void;
   notifyMailUpdated: () => void;
   notifyCalendarUpdated: () => void;
 }
 
+export function buildProviderContext(
+  deps: Pick<
+    IpcDependencies,
+    'accountsRepo' | 'messagesRepo' | 'calendarsRepo' | 'settingsRepo' | 'credentialStore'
+  >,
+  account: Account
+): ProviderContext {
+  const secrets = account.credentialRef
+    ? deps.credentialStore.decryptBundle(account.credentialRef)
+    : {};
+  const ctx: ProviderContext = {
+    account,
+    secrets,
+    accountsRepo: deps.accountsRepo,
+    messagesRepo: deps.messagesRepo,
+    calendarsRepo: deps.calendarsRepo,
+    settingsRepo: deps.settingsRepo,
+    updateSecrets: (bundle) => {
+      ctx.secrets = bundle;
+      deps.accountsRepo.updateCredentialRef(account.id, deps.credentialStore.encryptBundle(bundle));
+    }
+  };
+  return ctx;
+}
+
+export async function dispatchSendMail(
+  deps: Pick<
+    IpcDependencies,
+    | 'accountsRepo'
+    | 'messagesRepo'
+    | 'calendarsRepo'
+    | 'settingsRepo'
+    | 'credentialStore'
+    | 'resolveAdapter'
+    | 'notifyMailUpdated'
+  >,
+  input: SendMailInput
+): Promise<{ messageId: string }> {
+  const account = deps.accountsRepo.getAccount(input.accountId);
+  if (!account) throw new Error('Selected account not found');
+
+  const sentFolder =
+    deps.accountsRepo.getFolderByRole(account.id, 'sent') ??
+    deps.accountsRepo.upsertFolder({
+      id: `${account.id}-sent`,
+      accountId: account.id,
+      remoteId: 'SENT',
+      name: 'Sent',
+      role: 'sent',
+      unreadCount: 0,
+      totalCount: 0,
+      syncCursor: null
+    });
+
+  if (account.providerType !== 'demo') {
+    const adapter = deps.resolveAdapter(account);
+    if (adapter?.sendMail) {
+      const ctx = buildProviderContext(deps, account);
+      await adapter.sendMail(ctx, input);
+    }
+  }
+
+  if (input.draftId) {
+    deps.messagesRepo.deleteDraft(input.draftId);
+  }
+
+  const messageId = randomUUID();
+  const now = new Date().toISOString();
+  deps.messagesRepo.upsertMessage({
+    id: messageId,
+    accountId: account.id,
+    folderId: sentFolder.id,
+    remoteUid: null,
+    messageIdHeader: `<${messageId}@meridian.local>`,
+    threadId: input.inReplyToThreadId ?? `thread-${messageId}`,
+    subject: input.subject || '(No Subject)',
+    fromName: account.name,
+    fromEmail: account.email,
+    to: input.to,
+    cc: input.cc ?? [],
+    bcc: input.bcc ?? [],
+    snippet: input.bodyText.replace(/\s+/g, ' ').trim().slice(0, 140),
+    bodyText: input.bodyText,
+    bodyHtml: input.bodyHtml || `<p>${input.bodyText}</p>`,
+    date: now,
+    isRead: true,
+    isStarred: false,
+    isPinned: false,
+    isFocused: true,
+    isArchived: false,
+    isTrashed: false,
+    isDraft: false,
+    snoozedUntil: null,
+    hasAttachments: Boolean(input.attachments && input.attachments.length > 0),
+    icsPayload: null,
+    icsRsvpStatus: null,
+    createdAt: now
+  });
+
+  deps.accountsRepo.recalculateFolderCounts(account.id);
+  deps.notifyMailUpdated();
+  return { messageId };
+}
+
 export function registerIpcHandlers(deps: IpcDependencies): void {
-  ipcMain.handle(IPC_CHANNELS.ACCOUNTS_LIST, () => deps.accountsRepo.listAccounts());
+  const getAiConfig = (): AiRuntimeConfig => {
+    const settings = deps.settingsRepo.getSettings();
+    return {
+      provider: settings.aiProvider ?? 'local',
+      apiKey: deps.settingsRepo.getAiApiKey(),
+      model: settings.aiModel,
+      baseUrl: settings.aiBaseUrl
+    };
+  };
+
+  ipcMain.handle(IPC_CHANNELS.ACCOUNTS_LIST, () =>
+    deps.accountsRepo.listAccounts().map(redactAccountForIpc)
+  );
 
   ipcMain.handle(IPC_CHANNELS.ACCOUNTS_SAVE, (_e, input: AccountInput) => {
     const credentialRef = input.secrets ? deps.credentialStore.encryptBundle(input.secrets) : undefined;
     const saved = deps.accountsRepo.upsertAccount({ ...input, credentialRef });
 
-    // Ensure baseline folders / primary calendar exist for immediate local usability
     if (saved.capabilities.mail && deps.accountsRepo.listFolders(saved.id).length === 0) {
       const roles = [
         { role: 'inbox' as const, name: 'Inbox', remoteId: 'INBOX' },
@@ -97,7 +226,7 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     void deps.syncManager.syncAccount(saved.id);
     deps.notifyMailUpdated();
     deps.notifyCalendarUpdated();
-    return saved;
+    return redactAccountForIpc(saved);
   });
 
   ipcMain.handle(IPC_CHANNELS.ACCOUNTS_DELETE, (_e, accountId: string) => {
@@ -162,7 +291,7 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
         });
         deps.accountsRepo.updateSyncStatus(acc.id, { lastError: null });
         void deps.syncManager.syncAccount(acc.id);
-        return acc;
+        return redactAccountForIpc(acc);
       }
 
       if (!settings.microsoftClientId) {
@@ -188,7 +317,7 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
       });
       deps.accountsRepo.updateSyncStatus(acc.id, { lastError: null });
       void deps.syncManager.syncAccount(acc.id);
-      return acc;
+      return redactAccountForIpc(acc);
     }
   );
 
@@ -211,13 +340,31 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
           Boolean(options?.allowRemoteImages) ||
           senderTrusted ||
           !settings.blockRemoteImagesByDefault;
+        const attachments = deps.messagesRepo.listAttachments(m.id);
         const sanitized = sanitizeEmailHtml(m.bodyHtml, { allowRemoteImages: allowRemote });
+
+        // Resolve cached inline cid: images to safe base64 data URIs
+        const inlineAssets: InlineCidAsset[] = [];
+        for (const att of attachments) {
+          if (att.contentId && att.isDownloaded && att.localPath && existsSync(att.localPath)) {
+            try {
+              inlineAssets.push({
+                contentId: att.contentId,
+                mimeType: att.mimeType,
+                dataBase64: readFileSync(att.localPath).toString('base64')
+              });
+            } catch {
+              // Ignore unreadable cached asset
+            }
+          }
+        }
+
         return {
           ...m,
-          sanitizedHtml: sanitized.html,
+          sanitizedHtml: resolveInlineCidImages(sanitized.html, inlineAssets),
           blockedRemoteCount: sanitized.blockedRemoteCount,
           senderTrusted,
-          attachments: deps.messagesRepo.listAttachments(m.id)
+          attachments
         };
       });
     }
@@ -252,88 +399,44 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     deps.notifyMailUpdated();
   });
 
-  ipcMain.handle(IPC_CHANNELS.MAIL_SEND, async (_e, input: SendMailInput) => {
-    const account = deps.accountsRepo.getAccount(input.accountId);
-    if (!account) throw new Error('Selected account not found');
+  ipcMain.handle(IPC_CHANNELS.MAIL_SEND, async (_e, input: SendMailInput) =>
+    dispatchSendMail(deps, input)
+  );
 
-    const sentFolder =
-      deps.accountsRepo.getFolderByRole(account.id, 'sent') ??
-      deps.accountsRepo.upsertFolder({
-        id: `${account.id}-sent`,
-        accountId: account.id,
-        remoteId: 'SENT',
-        name: 'Sent',
-        role: 'sent',
-        unreadCount: 0,
-        totalCount: 0,
-        syncCursor: null
-      });
+  ipcMain.handle(
+    IPC_CHANNELS.MAIL_SCHEDULE_SEND,
+    (_e, input: SendMailInput, sendAtIso: string) =>
+      deps.scheduledSendRepo.enqueue({
+        accountId: input.accountId,
+        sendAt: sendAtIso,
+        payload: input
+      })
+  );
 
-    if (account.providerType !== 'demo') {
-      const adapter = deps.resolveAdapter(account);
-      if (adapter?.sendMail) {
-        const secrets = account.credentialRef
-          ? deps.credentialStore.decryptBundle(account.credentialRef)
-          : {};
-        const sendCtx = {
-          account,
-          secrets,
-          accountsRepo: deps.accountsRepo,
-          messagesRepo: deps.messagesRepo,
-          calendarsRepo: deps.calendarsRepo,
-          settingsRepo: deps.settingsRepo,
-          updateSecrets: (bundle: typeof secrets) => {
-            sendCtx.secrets = bundle;
-            deps.accountsRepo.updateCredentialRef(
-              account.id,
-              deps.credentialStore.encryptBundle(bundle)
-            );
-          }
-        };
-        await adapter.sendMail(sendCtx, input);
-      }
+  ipcMain.handle(IPC_CHANNELS.MAIL_CANCEL_SCHEDULED, (_e, scheduledId: string) => ({
+    cancelled: deps.scheduledSendRepo.cancel(scheduledId)
+  }));
+
+  ipcMain.handle(IPC_CHANNELS.MAIL_LIST_SCHEDULED, () => deps.scheduledSendRepo.listPending());
+
+  ipcMain.handle(IPC_CHANNELS.MAIL_UNSUBSCRIBE, async (_e, messageId: string) => {
+    const msg = deps.messagesRepo.getMessage(messageId);
+    if (!msg?.listUnsubscribeUrl) {
+      return { ok: false, method: 'browser' as const, message: 'No unsubscribe link available.' };
     }
-
-    if (input.draftId) {
-      deps.messagesRepo.deleteDraft(input.draftId);
+    const acc = deps.accountsRepo.getAccount(msg.accountId);
+    if (acc?.providerType === 'demo') {
+      return {
+        ok: true,
+        method: 'post' as const,
+        message: `Unsubscribed from ${msg.fromName} (Demo RFC 8058 One-Click).`
+      };
     }
-
-    const messageId = randomUUID();
-    const now = new Date().toISOString();
-    deps.messagesRepo.upsertMessage({
-      id: messageId,
-      accountId: account.id,
-      folderId: sentFolder.id,
-      remoteUid: null,
-      messageIdHeader: `<${messageId}@meridian.local>`,
-      threadId: input.inReplyToThreadId ?? `thread-${messageId}`,
-      subject: input.subject || '(No Subject)',
-      fromName: account.name,
-      fromEmail: account.email,
-      to: input.to,
-      cc: input.cc ?? [],
-      bcc: input.bcc ?? [],
-      snippet: input.bodyText.replace(/\s+/g, ' ').trim().slice(0, 140),
-      bodyText: input.bodyText,
-      bodyHtml: input.bodyHtml || `<p>${input.bodyText}</p>`,
-      date: now,
-      isRead: true,
-      isStarred: false,
-      isPinned: false,
-      isFocused: true,
-      isArchived: false,
-      isTrashed: false,
-      isDraft: false,
-      snoozedUntil: null,
-      hasAttachments: Boolean(input.attachments && input.attachments.length > 0),
-      icsPayload: null,
-      icsRsvpStatus: null,
-      createdAt: now
-    });
-
-    deps.accountsRepo.recalculateFolderCounts(account.id);
-    deps.notifyMailUpdated();
-    return { messageId };
+    return executeOneClickUnsubscribe(
+      msg.listUnsubscribeUrl,
+      Boolean(msg.listUnsubscribePost),
+      (url) => shell.openExternal(url)
+    );
   });
 
   ipcMain.handle(IPC_CHANNELS.MAIL_SAVE_DRAFT, (_e, input: SaveDraftInput) => {
@@ -430,21 +533,52 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     deps.syncManager.loadOlderMessages(accountId, folderId)
   );
 
-  ipcMain.handle(IPC_CHANNELS.MAIL_DOWNLOAD_ATTACHMENT, (_e, attachmentId: string) => {
+  ipcMain.handle(IPC_CHANNELS.MAIL_DOWNLOAD_ATTACHMENT, async (_e, attachmentId: string) => {
     const att = deps.messagesRepo.getAttachment(attachmentId);
     if (!att) throw new Error('Attachment not found');
     const dir = join(app.getPath('userData'), 'attachments');
     mkdirSync(dir, { recursive: true });
     const safeFilename = basename(att.filename).replace(/[^a-zA-Z0-9._-]/g, '_') || 'attachment.bin';
     const targetPath = att.localPath || join(dir, `${att.id}-${safeFilename}`);
-    if (!att.isDownloaded) {
-      writeFileSync(
-        targetPath,
-        `Meridian cached attachment metadata for ${safeFilename} (${att.mimeType}, ${att.sizeBytes} bytes)`,
-        'utf8'
-      );
+
+    if (!att.isDownloaded || !existsSync(targetPath)) {
+      let binaryData: Buffer | null = null;
+      const msg = deps.messagesRepo.getMessage(att.messageId);
+      const acc = msg ? deps.accountsRepo.getAccount(msg.accountId) : null;
+      if (msg && acc && acc.providerType !== 'demo') {
+        const adapter = deps.resolveAdapter(acc);
+        if (adapter?.downloadAttachment) {
+          const ctx = buildProviderContext(deps, acc);
+          binaryData = await adapter.downloadAttachment(ctx, msg, att);
+        }
+      }
+
+      if (binaryData) {
+        writeFileSync(targetPath, binaryData);
+      } else {
+        writeFileSync(
+          targetPath,
+          `Meridian demo/local attachment file: ${safeFilename} (${att.mimeType}, ${att.sizeBytes} bytes)`,
+          'utf8'
+        );
+      }
     }
+
     return deps.messagesRepo.markAttachmentDownloaded(att.id, targetPath)!;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.MAIL_OPEN_ATTACHMENT, async (_e, attachmentId: string) => {
+    const att = deps.messagesRepo.getAttachment(attachmentId);
+    if (att?.localPath && existsSync(att.localPath)) {
+      await shell.openPath(att.localPath);
+    }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.MAIL_REVEAL_ATTACHMENT, (_e, attachmentId: string) => {
+    const att = deps.messagesRepo.getAttachment(attachmentId);
+    if (att?.localPath && existsSync(att.localPath)) {
+      shell.showItemInFolder(att.localPath);
+    }
   });
 
   ipcMain.handle(IPC_CHANNELS.MAIL_PICK_ATTACHMENTS, async () => {
@@ -457,6 +591,19 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     }));
   });
 
+  // Inbox Rules
+  ipcMain.handle(IPC_CHANNELS.RULES_LIST, () => deps.rulesRepo.listRules());
+  ipcMain.handle(IPC_CHANNELS.RULES_SAVE, (_e, input: MailRuleInput) =>
+    deps.rulesRepo.upsertRule(input)
+  );
+  ipcMain.handle(IPC_CHANNELS.RULES_DELETE, (_e, ruleId: string) =>
+    deps.rulesRepo.deleteRule(ruleId)
+  );
+  ipcMain.handle(IPC_CHANNELS.RULES_RUN_ALL, () => ({
+    affected: deps.syncManager.applyRulesToRecentInbox()
+  }));
+
+  // Calendar
   ipcMain.handle(IPC_CHANNELS.CALENDAR_LIST, (_e, accountId?: string) =>
     deps.calendarsRepo.listCalendars(accountId)
   );
@@ -535,6 +682,69 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   });
 
   ipcMain.handle(
+    IPC_CHANNELS.CALENDAR_SAVE_OCCURRENCE_EXCEPTION,
+    (_e, masterEventId: string, originalStartIso: string, override: SaveEventInput) => {
+      const saved = deps.calendarsRepo.saveOccurrenceException(
+        masterEventId,
+        originalStartIso,
+        override
+      );
+      deps.notifyCalendarUpdated();
+      return saved;
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.CALENDAR_DELETE_OCCURRENCE,
+    (_e, masterEventId: string, occurrenceStartIso: string) => {
+      deps.calendarsRepo.addExdate(masterEventId, occurrenceStartIso);
+      deps.notifyCalendarUpdated();
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.CALENDAR_FREE_SLOTS,
+    (_e, options?: { days?: number; minDurationMinutes?: number }) => {
+      const days = options?.days ?? 5;
+      const start = new Date();
+      start.setHours(0, 0, 0, 0);
+      const end = new Date(start);
+      end.setDate(start.getDate() + days + 2);
+      end.setHours(23, 59, 59, 999);
+
+      const candidates = deps.calendarsRepo.listCandidateEventsForWindow(
+        start.toISOString(),
+        end.toISOString(),
+        { visibleOnly: true }
+      );
+      const expanded = expandEventsInRange(candidates, start.toISOString(), end.toISOString(), {
+        getCalendarMeta: () => ({ calendarColor: '#6366f1', calendarName: '', accountName: '' })
+      });
+      const slots = findFreeSlots(expanded, {
+        startDate: start,
+        days,
+        minDurationMinutes: options?.minDurationMinutes ?? 30
+      });
+      return { slots, formattedText: formatFreeSlotsText(slots) };
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.CALENDAR_MEETING_PREP, (_e, attendeeEmails: string[]) => {
+    const msgs = deps.messagesRepo.listMessagesForAttendees(attendeeEmails, 10);
+    return {
+      recentEmails: msgs.map((m) => ({
+        id: m.id,
+        threadId: m.threadId,
+        subject: m.subject,
+        fromName: m.fromName,
+        fromEmail: m.fromEmail,
+        date: m.date,
+        snippet: m.snippet
+      }))
+    };
+  });
+
+  ipcMain.handle(
     IPC_CHANNELS.CALENDAR_IMPORT_ICS,
     async (_e, accountId: string, calendarId: string, icsText?: string) => {
       let content = icsText;
@@ -600,6 +810,83 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     return { icsText };
   });
 
+  // AI Assistant
+  ipcMain.handle(IPC_CHANNELS.AI_SUMMARIZE_THREAD, async (_e, threadId: string) => {
+    const msgs = deps.messagesRepo.getThreadMessages(threadId);
+    if (msgs.length === 0) {
+      return { summary: 'No messages in thread.', actionItems: [], usedLocalFallback: true };
+    }
+    return summarizeThreadAssistant(
+      {
+        subject: msgs[msgs.length - 1].subject,
+        messages: msgs.map((m) => ({
+          fromName: m.fromName,
+          fromEmail: m.fromEmail,
+          date: m.date,
+          bodyText: m.bodyText
+        }))
+      },
+      getAiConfig()
+    );
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.AI_DRAFT_REPLY,
+    async (_e, threadId: string, tone: 'concise' | 'friendly' | 'formal' = 'concise') => {
+      const msgs = deps.messagesRepo.getThreadMessages(threadId);
+      const latest = msgs[msgs.length - 1];
+      if (!latest) return { bodyText: '', usedLocalFallback: true };
+      return draftReplyAssistant(
+        {
+          subject: latest.subject,
+          fromName: latest.fromName,
+          latestBodyText: latest.bodyText,
+          tone
+        },
+        getAiConfig()
+      );
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.AI_MEETING_BRIEF,
+    async (_e, eventTitle: string, attendeeEmails: string[]) => {
+      const msgs = deps.messagesRepo.listMessagesForAttendees(attendeeEmails, 8);
+      return generateMeetingBrief(
+        {
+          eventTitle,
+          attendees: attendeeEmails,
+          recentEmails: msgs.map((m) => ({
+            subject: m.subject,
+            fromName: m.fromName,
+            date: m.date,
+            snippet: m.snippet
+          }))
+        },
+        getAiConfig()
+      );
+    }
+  );
+
+  // Frameless Window Controls
+  ipcMain.handle(IPC_CHANNELS.WINDOW_MINIMIZE, () => {
+    deps.getWindow()?.minimize();
+  });
+  ipcMain.handle(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE, () => {
+    const win = deps.getWindow();
+    if (!win) return false;
+    if (win.isMaximized()) {
+      win.unmaximize();
+      return false;
+    }
+    win.maximize();
+    return true;
+  });
+  ipcMain.handle(IPC_CHANNELS.WINDOW_CLOSE, () => {
+    deps.getWindow()?.close();
+  });
+  ipcMain.handle(IPC_CHANNELS.WINDOW_IS_MAXIMIZED, () => Boolean(deps.getWindow()?.isMaximized()));
+
   ipcMain.handle(
     IPC_CHANNELS.SEARCH_UNIFIED,
     (_e, query: string, filters?: { accountIds?: string[] }) => ({
@@ -621,7 +908,10 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
 
   ipcMain.handle(IPC_CHANNELS.SETTINGS_UPDATE, (_e, patch: UpdateSettingsInput) => {
     const updated = deps.settingsRepo.updateSettings(patch);
-    deps.onSettingsChanged(updated.closeToTray);
+    deps.onSettingsChanged({
+      closeToTray: updated.closeToTray,
+      startWithWindows: patch.startWithWindows
+    });
     if (patch.syncIntervalMinutes !== undefined) {
       deps.syncManager.start();
     }

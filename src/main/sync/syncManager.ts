@@ -1,6 +1,7 @@
 import type {
   Account,
   AccountSecretBundle,
+  SendMailInput,
   SyncConflictEvent,
   SyncStatusEvent
 } from '../../shared/types';
@@ -8,8 +9,11 @@ import type { AccountsRepo } from '../db/accountsRepo';
 import type { CalendarsRepo } from '../db/calendarsRepo';
 import type { MessagesRepo } from '../db/messagesRepo';
 import type { OutboxRepo } from '../db/outboxRepo';
+import type { RulesRepo } from '../db/rulesRepo';
+import type { ScheduledSendRepo } from '../db/scheduledSendRepo';
 import type { SettingsRepo } from '../db/settingsRepo';
 import { expandEventsInRange } from '../domain/recurrence';
+import { evaluateRulesForMessage } from '../domain/rulesEngine';
 import type { CredentialStore } from '../security/credentialStore';
 import {
   EtagConflictError,
@@ -24,8 +28,11 @@ export interface SyncManagerDeps {
   calendarsRepo: CalendarsRepo;
   outboxRepo: OutboxRepo;
   settingsRepo: SettingsRepo;
+  rulesRepo?: RulesRepo;
+  scheduledSendRepo?: ScheduledSendRepo;
   credentialStore?: CredentialStore;
   resolveAdapter: (account: Account) => ProviderAdapter | null;
+  onSendScheduledMail?: (payload: SendMailInput) => Promise<void>;
   onStatus: (event: SyncStatusEvent) => void;
   onConflict: (event: SyncConflictEvent) => void;
   onNotify: (notification: { title: string; body: string }) => void;
@@ -36,6 +43,8 @@ export interface SyncManagerDeps {
 export class SyncManager {
   private syncTimer: ReturnType<typeof setInterval> | null = null;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private scheduledTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly idleCleanups = new Map<string, () => void>();
   private readonly firedReminders = new Set<string>();
   private readonly syncingAccounts = new Set<string>();
 
@@ -52,6 +61,13 @@ export class SyncManager {
       this.tickSnoozesAndReminders();
       void this.processOutbox();
     }, 30_000);
+
+    // Fast 2-second loop so 10-second Undo Send and Send Later fire right on time
+    this.scheduledTimer = setInterval(() => {
+      void this.processScheduledSends();
+    }, 2_000);
+
+    this.startIdleWatchers();
   }
 
   stop(): void {
@@ -63,6 +79,89 @@ export class SyncManager {
       clearInterval(this.tickTimer);
       this.tickTimer = null;
     }
+    if (this.scheduledTimer) {
+      clearInterval(this.scheduledTimer);
+      this.scheduledTimer = null;
+    }
+    for (const stopFn of this.idleCleanups.values()) {
+      stopFn();
+    }
+    this.idleCleanups.clear();
+  }
+
+  private startIdleWatchers(): void {
+    const accounts = this.deps.accountsRepo.listAccounts().filter((a) => a.syncEnabled && a.capabilities.mail);
+    for (const acc of accounts) {
+      if (this.idleCleanups.has(acc.id)) continue;
+      const adapter = this.deps.resolveAdapter(acc);
+      if (adapter?.startIdleWatcher) {
+        const stopFn = adapter.startIdleWatcher(this.buildContext(acc), () => {
+          void this.syncAccount(acc.id);
+        });
+        this.idleCleanups.set(acc.id, stopFn);
+      }
+    }
+  }
+
+  async processScheduledSends(nowIso = new Date().toISOString()): Promise<number> {
+    if (!this.deps.scheduledSendRepo || !this.deps.onSendScheduledMail) return 0;
+    const due = this.deps.scheduledSendRepo.listDue(nowIso);
+    let sent = 0;
+    for (const item of due) {
+      try {
+        await this.deps.onSendScheduledMail(item.payload);
+        this.deps.scheduledSendRepo.markSent(item.id);
+        sent += 1;
+      } catch (err) {
+        this.deps.scheduledSendRepo.markFailed(
+          item.id,
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
+    if (sent > 0) this.deps.onMailUpdated();
+    return sent;
+  }
+
+  applyRulesToRecentInbox(): number {
+    if (!this.deps.rulesRepo) return 0;
+    const rules = this.deps.rulesRepo.listRules().filter((r) => r.enabled);
+    if (rules.length === 0) return 0;
+
+    const msgs = this.deps.messagesRepo.listRecentInboxMessages(200);
+    let affected = 0;
+    for (const msg of msgs) {
+      const actions = evaluateRulesForMessage(
+        { fromEmail: msg.fromEmail, fromName: msg.fromName, subject: msg.subject },
+        rules
+      );
+      if (Object.keys(actions).length === 0) continue;
+      const patch: Record<string, boolean> = {};
+      if (actions.isArchived !== undefined && msg.isArchived !== actions.isArchived) {
+        patch.isArchived = actions.isArchived;
+      }
+      if (actions.isStarred !== undefined && msg.isStarred !== actions.isStarred) {
+        patch.isStarred = actions.isStarred;
+      }
+      if (actions.isPinned !== undefined && msg.isPinned !== actions.isPinned) {
+        patch.isPinned = actions.isPinned;
+      }
+      if (actions.isRead !== undefined && msg.isRead !== actions.isRead) {
+        patch.isRead = actions.isRead;
+      }
+      if (actions.isTrashed !== undefined && msg.isTrashed !== actions.isTrashed) {
+        patch.isTrashed = actions.isTrashed;
+      }
+      if (Object.keys(patch).length > 0) {
+        this.deps.messagesRepo.updateThreadFlags(msg.threadId, patch);
+        affected += 1;
+      }
+    }
+    if (affected > 0) {
+      this.deps.accountsRepo.recalculateFolderCounts();
+      this.deps.onMailUpdated();
+    }
+    return affected;
   }
 
   private buildContext(account: Account): ProviderContext {
@@ -128,7 +227,10 @@ export class SyncManager {
 
       if (account.capabilities.mail && adapter.syncMail) {
         const res = await adapter.syncMail(ctx);
-        if (res.added > 0 || (res.updated ?? 0) > 0) mailChanged = true;
+        if (res.added > 0 || (res.updated ?? 0) > 0) {
+          mailChanged = true;
+          this.applyRulesToRecentInbox();
+        }
       }
 
       if (account.capabilities.calendar && adapter.syncCalendar) {

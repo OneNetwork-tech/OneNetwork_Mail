@@ -1,11 +1,13 @@
 import { randomUUID } from 'crypto';
 import type {
+  Attachment,
   OAuthTokens,
   OutboxMutation,
   RsvpStatus,
   SendMailInput
 } from '../../shared/types';
 import { classifyFocused } from '../domain/focusedClassifier';
+import { parseListUnsubscribeHeader } from '../domain/unsubscribe';
 import { runOAuthLoopbackFlow } from './oauthLoopback';
 import { ReauthRequiredError, type ProviderAdapter, type ProviderContext, type SyncResult } from './types';
 
@@ -22,6 +24,7 @@ const GOOGLE_SCOPES = [
 interface GmailMimePart {
   mimeType?: string;
   filename?: string;
+  headers?: Array<{ name: string; value: string }>;
   body?: { data?: string; attachmentId?: string; size?: number };
   parts?: GmailMimePart[];
 }
@@ -30,21 +33,36 @@ function extractGmailMimeParts(root?: GmailMimePart): {
   htmlData?: string;
   textData?: string;
   icsData?: string;
-  attachments: Array<{ filename: string; mimeType: string; sizeBytes: number }>;
+  attachments: Array<{
+    filename: string;
+    mimeType: string;
+    sizeBytes: number;
+    remotePartId: string | null;
+    contentId: string | null;
+  }>;
 } {
   let htmlData: string | undefined;
   let textData: string | undefined;
   let icsData: string | undefined;
-  const attachments: Array<{ filename: string; mimeType: string; sizeBytes: number }> = [];
+  const attachments: Array<{
+    filename: string;
+    mimeType: string;
+    sizeBytes: number;
+    remotePartId: string | null;
+    contentId: string | null;
+  }> = [];
 
   const walk = (part?: GmailMimePart): void => {
     if (!part) return;
     const mime = (part.mimeType ?? '').toLowerCase();
-    if (part.filename && part.filename.trim().length > 0) {
+    const cidHeader = part.headers?.find((h) => h.name.toLowerCase() === 'content-id')?.value ?? null;
+    if ((part.filename && part.filename.trim().length > 0) || (cidHeader && part.body?.attachmentId)) {
       attachments.push({
-        filename: part.filename,
+        filename: part.filename || 'inline-asset',
         mimeType: part.mimeType || 'application/octet-stream',
-        sizeBytes: part.body?.size ?? 0
+        sizeBytes: part.body?.size ?? 0,
+        remotePartId: part.body?.attachmentId ?? null,
+        contentId: cidHeader
       });
     }
     if (mime === 'text/html' && part.body?.data && !htmlData) {
@@ -175,27 +193,72 @@ export class GoogleProvider implements ProviderAdapter {
       syncCursor: null
     });
 
-    const listUrl = `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${Math.min(
-      settings.syncMaxMessagesPerFolder,
-      100
-    )}&q=${encodeURIComponent(`newer_than:${settings.syncWindowDays}d`)}`;
+    const delta = ctx.accountsRepo.getSyncDelta(ctx.account.id);
+    let messageIdsToFetch: Array<{ id: string; threadId?: string }> = [];
 
-    const listRes = await this.fetchImpl(listUrl, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
-    if (listRes.status === 401) throw new ReauthRequiredError();
-    if (!listRes.ok) throw new Error(`Gmail list failed (${listRes.status})`);
+    // Try incremental Gmail historyId delta sync first when cursor exists
+    if (delta.gmailHistoryId) {
+      const histRes = await this.fetchImpl(
+        `https://gmail.googleapis.com/gmail/v1/users/me/history?startHistoryId=${encodeURIComponent(
+          delta.gmailHistoryId
+        )}&historyTypes=messageAdded`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (histRes.status === 401) throw new ReauthRequiredError();
+      if (histRes.ok) {
+        const histData = (await histRes.json()) as {
+          historyId?: string;
+          history?: Array<{ messagesAdded?: Array<{ message: { id: string; threadId?: string } }> }>;
+        };
+        if (histData.historyId) {
+          ctx.accountsRepo.setSyncDelta(ctx.account.id, { gmailHistoryId: String(histData.historyId) });
+        }
+        for (const h of histData.history ?? []) {
+          for (const addedItem of h.messagesAdded ?? []) {
+            messageIdsToFetch.push(addedItem.message);
+          }
+        }
+      } else {
+        // Expired historyId (404) -> clear and fall back to bounded list
+        ctx.accountsRepo.setSyncDelta(ctx.account.id, { gmailHistoryId: undefined });
+      }
+    }
 
-    const listData = (await listRes.json()) as {
-      messages?: Array<{ id: string; threadId: string }>;
-      nextPageToken?: string;
-    };
-    if (listData.nextPageToken) {
-      ctx.accountsRepo.updateFolderCursor(inbox.id, listData.nextPageToken);
+    if (!delta.gmailHistoryId || !ctx.accountsRepo.getSyncDelta(ctx.account.id).gmailHistoryId) {
+      const listUrl = `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${Math.min(
+        settings.syncMaxMessagesPerFolder,
+        100
+      )}&q=${encodeURIComponent(`newer_than:${settings.syncWindowDays}d`)}`;
+
+      const listRes = await this.fetchImpl(listUrl, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (listRes.status === 401) throw new ReauthRequiredError();
+      if (!listRes.ok) throw new Error(`Gmail list failed (${listRes.status})`);
+
+      const listData = (await listRes.json()) as {
+        messages?: Array<{ id: string; threadId: string }>;
+        nextPageToken?: string;
+      };
+      if (listData.nextPageToken) {
+        ctx.accountsRepo.updateFolderCursor(inbox.id, listData.nextPageToken);
+      }
+      messageIdsToFetch = listData.messages ?? [];
+
+      // Record latest historyId for future incremental delta sync
+      const profRes = await this.fetchImpl('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
+        headers: { Authorization: `Bearer ${token}` }
+      }).catch(() => null);
+      if (profRes?.ok) {
+        const prof = (await profRes.json()) as { historyId?: string };
+        if (prof.historyId) {
+          ctx.accountsRepo.setSyncDelta(ctx.account.id, { gmailHistoryId: String(prof.historyId) });
+        }
+      }
     }
 
     let added = 0;
-    for (const item of listData.messages ?? []) {
+    for (const item of messageIdsToFetch) {
       if (ctx.messagesRepo.getMessageByRemoteUid(ctx.account.id, inbox.id, item.id)) continue;
 
       const msgRes = await this.fetchImpl(
@@ -245,6 +308,11 @@ export class GoogleProvider implements ProviderAdapter {
         fromEmail
       });
 
+      const unsub = parseListUnsubscribeHeader(
+        headers['list-unsubscribe'],
+        headers['list-unsubscribe-post']
+      );
+
       const msgId = randomUUID();
       ctx.messagesRepo.upsertMessage({
         id: msgId,
@@ -274,6 +342,8 @@ export class GoogleProvider implements ProviderAdapter {
         hasAttachments: extracted.attachments.length > 0,
         icsPayload,
         icsRsvpStatus: icsPayload ? 'needs_action' : null,
+        listUnsubscribeUrl: unsub.url,
+        listUnsubscribePost: unsub.oneClickPost,
         createdAt: new Date().toISOString()
       });
 
@@ -285,7 +355,8 @@ export class GoogleProvider implements ProviderAdapter {
           mimeType: att.mimeType,
           sizeBytes: att.sizeBytes,
           localPath: null,
-          contentId: null,
+          contentId: att.contentId,
+          remotePartId: att.remotePartId,
           isDownloaded: false
         });
       }
@@ -294,6 +365,25 @@ export class GoogleProvider implements ProviderAdapter {
     }
 
     return { added };
+  }
+
+  async downloadAttachment(
+    ctx: ProviderContext,
+    message: { remoteUid: string | null },
+    attachment: Attachment
+  ): Promise<Buffer | null> {
+    if (!message.remoteUid || !attachment.remotePartId) return null;
+    const token = await this.ensureAccessToken(ctx);
+    const res = await this.fetchImpl(
+      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(
+        message.remoteUid
+      )}/attachments/${encodeURIComponent(attachment.remotePartId)}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (res.status === 401) throw new ReauthRequiredError();
+    if (!res.ok) return null;
+    const data = (await res.json()) as { data?: string };
+    return data.data ? Buffer.from(data.data, 'base64url') : null;
   }
 
   async syncCalendar(ctx: ProviderContext): Promise<SyncResult> {
