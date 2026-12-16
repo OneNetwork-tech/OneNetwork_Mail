@@ -1,0 +1,215 @@
+import type { DatabaseSync } from 'node:sqlite';
+
+export function sanitizeFtsQuery(raw: string): string {
+  const cleaned = raw
+    .replace(/["*^():\-+~<>[\]{}|\\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned) return '';
+
+  const tokens = cleaned
+    .split(' ')
+    .map((t) => t.trim())
+    .filter((t) => t.length > 0 && !/^(AND|OR|NOT|NEAR)$/i.test(t));
+
+  if (tokens.length === 0) return '';
+
+  return tokens.map((token) => `"${token.replace(/"/g, '""')}"*`).join(' AND ');
+}
+
+export function runMigrations(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS accounts (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      provider_type TEXT NOT NULL,
+      capabilities_json TEXT NOT NULL,
+      color TEXT NOT NULL,
+      avatar_initials TEXT NOT NULL,
+      config_json TEXT NOT NULL,
+      credential_ref TEXT,
+      sync_enabled INTEGER NOT NULL DEFAULT 1,
+      last_synced_at TEXT,
+      last_error TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS folders (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      remote_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      role TEXT NOT NULL,
+      unread_count INTEGER NOT NULL DEFAULT 0,
+      total_count INTEGER NOT NULL DEFAULT 0,
+      sync_cursor TEXT,
+      UNIQUE(account_id, remote_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+      remote_uid TEXT,
+      message_id_header TEXT,
+      thread_id TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      from_name TEXT NOT NULL,
+      from_email TEXT NOT NULL,
+      to_json TEXT NOT NULL,
+      cc_json TEXT NOT NULL,
+      bcc_json TEXT NOT NULL,
+      snippet TEXT NOT NULL,
+      body_text TEXT NOT NULL,
+      body_html TEXT NOT NULL,
+      date TEXT NOT NULL,
+      is_read INTEGER NOT NULL DEFAULT 0,
+      is_starred INTEGER NOT NULL DEFAULT 0,
+      is_pinned INTEGER NOT NULL DEFAULT 0,
+      is_focused INTEGER NOT NULL DEFAULT 1,
+      is_archived INTEGER NOT NULL DEFAULT 0,
+      is_trashed INTEGER NOT NULL DEFAULT 0,
+      is_draft INTEGER NOT NULL DEFAULT 0,
+      snoozed_until TEXT,
+      has_attachments INTEGER NOT NULL DEFAULT 0,
+      ics_payload TEXT,
+      ics_rsvp_status TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id);
+    CREATE INDEX IF NOT EXISTS idx_messages_account_date ON messages(account_id, date DESC);
+    CREATE INDEX IF NOT EXISTS idx_messages_snooze ON messages(snoozed_until) WHERE snoozed_until IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_remote_uid ON messages(account_id, folder_id, remote_uid) WHERE remote_uid IS NOT NULL;
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+      subject,
+      from_name,
+      from_email,
+      to_json,
+      body_text,
+      content='messages',
+      content_rowid='rowid'
+    );
+
+    CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+      INSERT INTO messages_fts(rowid, subject, from_name, from_email, to_json, body_text)
+      VALUES (new.rowid, new.subject, new.from_name, new.from_email, new.to_json, new.body_text);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+      INSERT INTO messages_fts(messages_fts, rowid, subject, from_name, from_email, to_json, body_text)
+      VALUES ('delete', old.rowid, old.subject, old.from_name, old.from_email, old.to_json, old.body_text);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
+      INSERT INTO messages_fts(messages_fts, rowid, subject, from_name, from_email, to_json, body_text)
+      VALUES ('delete', old.rowid, old.subject, old.from_name, old.from_email, old.to_json, old.body_text);
+      INSERT INTO messages_fts(rowid, subject, from_name, from_email, to_json, body_text)
+      VALUES (new.rowid, new.subject, new.from_name, new.from_email, new.to_json, new.body_text);
+    END;
+
+    CREATE TABLE IF NOT EXISTS attachments (
+      id TEXT PRIMARY KEY,
+      message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      filename TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      local_path TEXT,
+      content_id TEXT,
+      is_downloaded INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_attachments_message ON attachments(message_id);
+
+    CREATE TABLE IF NOT EXISTS calendars (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      remote_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      color TEXT NOT NULL,
+      is_visible INTEGER NOT NULL DEFAULT 1,
+      is_primary INTEGER NOT NULL DEFAULT 0,
+      read_only INTEGER NOT NULL DEFAULT 0,
+      ctag TEXT,
+      UNIQUE(account_id, remote_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS events (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+      remote_uid TEXT,
+      etag TEXT,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      location TEXT NOT NULL DEFAULT '',
+      meeting_url TEXT,
+      start_at TEXT NOT NULL,
+      end_at TEXT NOT NULL,
+      is_all_day INTEGER NOT NULL DEFAULT 0,
+      timezone TEXT NOT NULL DEFAULT 'UTC',
+      rrule TEXT,
+      status TEXT NOT NULL DEFAULT 'confirmed',
+      rsvp_status TEXT NOT NULL DEFAULT 'accepted',
+      attendees_json TEXT NOT NULL DEFAULT '[]',
+      reminder_minutes INTEGER,
+      source_message_id TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_events_window ON events(start_at, end_at);
+    CREATE INDEX IF NOT EXISTS idx_events_calendar ON events(calendar_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_events_remote_uid ON events(account_id, calendar_id, remote_uid) WHERE remote_uid IS NOT NULL;
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+      title,
+      location,
+      description,
+      attendees_json,
+      content='events',
+      content_rowid='rowid'
+    );
+
+    CREATE TRIGGER IF NOT EXISTS events_ai AFTER INSERT ON events BEGIN
+      INSERT INTO events_fts(rowid, title, location, description, attendees_json)
+      VALUES (new.rowid, new.title, new.location, new.description, new.attendees_json);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS events_ad AFTER DELETE ON events BEGIN
+      INSERT INTO events_fts(events_fts, rowid, title, location, description, attendees_json)
+      VALUES ('delete', old.rowid, old.title, old.location, old.description, old.attendees_json);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS events_au AFTER UPDATE ON events BEGIN
+      INSERT INTO events_fts(events_fts, rowid, title, location, description, attendees_json)
+      VALUES ('delete', old.rowid, old.title, old.location, old.description, old.attendees_json);
+      INSERT INTO events_fts(rowid, title, location, description, attendees_json)
+      VALUES (new.rowid, new.title, new.location, new.description, new.attendees_json);
+    END;
+
+    CREATE TABLE IF NOT EXISTS outbox_mutations (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      entity_type TEXT NOT NULL,
+      action TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      next_retry_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS trusted_senders (
+      email TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL
+    );
+  `);
+}
