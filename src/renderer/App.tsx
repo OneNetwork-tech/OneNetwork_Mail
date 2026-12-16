@@ -4,8 +4,12 @@ import { ActivityRail } from './components/shell/ActivityRail';
 import { TopBar } from './components/shell/TopBar';
 import { Sidebar } from './components/shell/Sidebar';
 import { AgendaRail } from './components/shell/AgendaRail';
+import { SplitWorkspace } from './components/shell/SplitWorkspace';
 import { ThreadList } from './components/mail/ThreadList';
 import { ThreadReader } from './components/mail/ThreadReader';
+import { CalendarView } from './components/calendar/CalendarView';
+import { EventEditorModal } from './components/calendar/EventEditorModal';
+import { MailComposerModal } from './components/composer/MailComposerModal';
 
 export function App(): React.ReactElement {
   const bootstrap = useAppStore((s) => s.bootstrap);
@@ -55,13 +59,18 @@ export function App(): React.ReactElement {
               {agendaRailOpen && <AgendaRail />}
             </>
           )}
-          {activeView !== 'mail' && (
+          {activeView === 'calendar' && <CalendarView />}
+          {activeView === 'split' && <SplitWorkspace />}
+          {activeView !== 'mail' && activeView !== 'calendar' && activeView !== 'split' && (
             <div className="flex flex-1 items-center justify-center text-sm text-slate-400">
               View: {activeView}
             </div>
           )}
         </div>
       </div>
+
+      <MailComposerModal />
+      <EventEditorModal />
 
       {toasts.length > 0 && (
         <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2">
