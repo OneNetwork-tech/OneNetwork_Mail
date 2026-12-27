@@ -9,6 +9,8 @@ import type {
   SaveEventInput
 } from '../../shared/types';
 import { sanitizeFtsQuery } from './migrations';
+import { parseNaturalSearchQuery } from '../../shared/nlParser';
+import { expandEventsInRange } from '../domain/recurrence';
 
 interface CalendarRow {
   id: string;
@@ -395,29 +397,81 @@ export class CalendarsRepo {
     return rows.map(mapEvent);
   }
 
-  searchEvents(rawQuery: string, filters?: { accountIds?: string[]; limit?: number }): CalendarEvent[] {
-    const fts = sanitizeFtsQuery(rawQuery);
-    if (!fts) return [];
+  searchEvents(
+    rawQuery: string,
+    filters?: { accountIds?: string[]; limit?: number; now?: Date }
+  ): CalendarEvent[] {
+    const parsed = parseNaturalSearchQuery(rawQuery, filters?.now);
+    if (parsed.hasMailOnlyDirectives) {
+      return [];
+    }
 
-    const conditions = ['e.rowid IN (SELECT rowid FROM events_fts WHERE events_fts MATCH ?)'];
-    const params: SQLInputValue[] = [fts];
+    const fts = parsed.freeText ? sanitizeFtsQuery(parsed.freeText) : '';
+    const hasDateRange = Boolean(parsed.dateFromIso && parsed.dateToIso);
+    const attendeeFilter = (parsed.fromFilter || parsed.toFilter)?.toLowerCase();
 
+    if (!fts && !hasDateRange && !attendeeFilter) return [];
+
+    const conditions: string[] = [];
+    const params: SQLInputValue[] = [];
+
+    if (fts) {
+      conditions.push('e.rowid IN (SELECT rowid FROM events_fts WHERE events_fts MATCH ?)');
+      params.push(fts);
+    }
+    if (attendeeFilter) {
+      const like = `%${attendeeFilter}%`;
+      conditions.push(
+        '(LOWER(e.attendees_json) LIKE ? OR LOWER(e.title) LIKE ? OR LOWER(e.description) LIKE ?)'
+      );
+      params.push(like, like, like);
+    }
+    if (hasDateRange) {
+      conditions.push('(e.rrule IS NOT NULL OR (e.start_at <= ? AND e.end_at >= ?))');
+      params.push(parsed.dateToIso!, parsed.dateFromIso!);
+    }
     if (filters?.accountIds && filters.accountIds.length > 0) {
       const placeholders = filters.accountIds.map(() => '?').join(', ');
       conditions.push(`e.account_id IN (${placeholders})`);
       params.push(...filters.accountIds);
     }
 
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const rows = this.db
       .prepare(
         `SELECT e.*
          FROM events e
-         WHERE ${conditions.join(' AND ')}
+         ${whereClause}
          ORDER BY e.start_at DESC
          LIMIT ?`
       )
-      .all(...params, filters?.limit ?? 40) as unknown as EventRow[];
+      .all(...params, hasDateRange ? 200 : (filters?.limit ?? 40)) as unknown as EventRow[];
 
-    return rows.map(mapEvent);
+    const mapped = rows.map(mapEvent);
+    if (!hasDateRange) {
+      return mapped;
+    }
+
+    // Expand recurring masters inside the requested date range so daily/weekly standups match accurately
+    const expanded = expandEventsInRange(mapped, parsed.dateFromIso!, parsed.dateToIso!, {
+      getCalendarMeta: () => ({ calendarColor: '#6366f1', calendarName: '', accountName: '' })
+    });
+    const byId = new Map(mapped.map((ev) => [ev.id, ev]));
+    const matchedEvents: CalendarEvent[] = [];
+    const seen = new Set<string>();
+    for (const occ of expanded) {
+      if (seen.has(occ.eventId)) continue;
+      seen.add(occ.eventId);
+      const base = byId.get(occ.eventId);
+      if (base) {
+        matchedEvents.push({
+          ...base,
+          startAt: occ.startAt,
+          endAt: occ.endAt
+        });
+      }
+      if (matchedEvents.length >= (filters?.limit ?? 40)) break;
+    }
+    return matchedEvents;
   }
 }

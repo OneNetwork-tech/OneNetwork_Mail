@@ -12,6 +12,7 @@ import type {
   ConnectionTestResult,
   Contact,
   ContactInput,
+  DailyBriefingData,
   EmailSignature,
   EmailSignatureInput,
   EmailTemplate,
@@ -27,6 +28,9 @@ import type {
   MailRuleInput,
   MeetingBriefResult,
   MeetingPrepContext,
+  OutOfOfficeConfig,
+  OutOfOfficeInput,
+  OutOfOfficeSaveResult,
   OutboxMutation,
   PersonSummary,
   PopoutComposerPayload,
@@ -133,6 +137,10 @@ export const IPC_CHANNELS = Object.freeze({
   MIRROR_RULES_SAVE: 'mirror:saveRule',
   MIRROR_RULES_DELETE: 'mirror:deleteRule',
   MIRROR_SYNC_NOW: 'mirror:syncNow',
+
+  BRIEFING_GET: 'briefing:get',
+  OOO_LIST: 'ooo:list',
+  OOO_SAVE: 'ooo:save',
 
   AI_SUMMARIZE_THREAD: 'ai:summarizeThread',
   AI_DRAFT_REPLY: 'ai:draftReply',
@@ -277,6 +285,10 @@ export interface MeridianApi {
   saveMirrorRule?(input: BusyMirrorRuleInput): Promise<BusyMirrorRule>;
   deleteMirrorRule?(ruleId: string): Promise<void>;
   syncBusyMirrors?(): Promise<{ created: number; updated: number; deleted: number }>;
+
+  getDailyBriefing?(options?: { enhanceWithAi?: boolean }): Promise<DailyBriefingData>;
+  listOooConfigs?(): Promise<OutOfOfficeConfig[]>;
+  saveOooConfig?(input: OutOfOfficeInput): Promise<OutOfOfficeSaveResult>;
 
   summarizeThread?(threadId: string): Promise<AiSummaryResult>;
   draftReply?(threadId: string, tone?: 'concise' | 'friendly' | 'formal'): Promise<AiDraftResult>;

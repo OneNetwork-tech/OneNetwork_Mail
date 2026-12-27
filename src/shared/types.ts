@@ -328,6 +328,7 @@ export interface SendMailInput {
   draftId?: string;
   attachments?: Array<{ filename: string; path: string; mimeType?: string }>;
   followUpRemindAt?: string | null;
+  autoSubmitted?: boolean;
 }
 
 export interface SaveDraftInput {
@@ -385,6 +386,7 @@ export interface AppSettings {
   focusTimeDailyMinutes?: number;
   focusTimeStartHour?: number;
   focusTimeEndHour?: number;
+  openBriefingOnStartup?: boolean;
 }
 
 export interface UpdateSettingsInput
@@ -393,7 +395,22 @@ export interface UpdateSettingsInput
   aiApiKey?: string;
 }
 
-export type MailRuleMatchField = 'from_email' | 'from_domain' | 'subject' | 'from_name';
+export type MailRuleMatchField =
+  | 'from_email'
+  | 'from_domain'
+  | 'subject'
+  | 'from_name'
+  | 'has_attachment'
+  | 'account_id';
+
+export type MailRuleOperator = 'contains' | 'not_contains' | 'equals';
+export type MailRuleMatchMode = 'all' | 'any';
+
+export interface MailRuleCondition {
+  field: MailRuleMatchField;
+  operator: MailRuleOperator;
+  value: string;
+}
 
 export interface MailRuleAction {
   isArchived?: boolean;
@@ -402,6 +419,8 @@ export interface MailRuleAction {
   isRead?: boolean;
   isFocused?: boolean;
   isTrashed?: boolean;
+  applyLabelId?: string;
+  applyLabelIds?: string[];
 }
 
 export interface MailRule {
@@ -410,6 +429,8 @@ export interface MailRule {
   enabled: boolean;
   matchField: MailRuleMatchField;
   matchValue: string;
+  matchMode?: MailRuleMatchMode;
+  conditions?: MailRuleCondition[];
   actions: MailRuleAction;
   createdAt: string;
 }
@@ -420,6 +441,8 @@ export interface MailRuleInput {
   enabled: boolean;
   matchField: MailRuleMatchField;
   matchValue: string;
+  matchMode?: MailRuleMatchMode;
+  conditions?: MailRuleCondition[];
   actions: MailRuleAction;
 }
 
@@ -683,4 +706,54 @@ export interface BusyMirrorRuleInput {
   targetCalendarId: string;
   label?: string;
   enabled?: boolean;
+}
+
+// Milestone 3 (Meridian 2.0.0) Proactive AI & Automation Types
+export interface OutOfOfficeConfig {
+  accountId: string;
+  enabled: boolean;
+  sessionId: string;
+  enabledAt: string;
+  startAt: string;
+  endAt: string;
+  subject: string;
+  bodyText: string;
+  internalOnly: boolean;
+  remoteSyncedAt: string | null;
+  updatedAt: string;
+}
+
+export interface OutOfOfficeInput {
+  accountId: string;
+  enabled: boolean;
+  startAt: string;
+  endAt: string;
+  subject: string;
+  bodyText: string;
+  internalOnly?: boolean;
+}
+
+export interface OutOfOfficeSaveResult {
+  config: OutOfOfficeConfig;
+  syncedRemote: boolean;
+  remoteNote?: string;
+}
+
+export interface DailyBriefingData {
+  generatedAt: string;
+  greeting: string;
+  summary: string;
+  usedLocalFallback: boolean;
+  stats: {
+    meetingsToday: number;
+    conflictCount: number;
+    unreadVipCount: number;
+    dueFollowUpCount: number;
+    openTasksCount: number;
+    highPriorityTasksCount: number;
+  };
+  meetings: ExpandedEventOccurrence[];
+  vipUnreadThreads: ThreadSummary[];
+  dueFollowUps: FollowUp[];
+  priorityTasks: TaskItem[];
 }

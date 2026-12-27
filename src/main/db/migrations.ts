@@ -323,6 +323,28 @@ export function runMigrations(db: DatabaseSync): void {
       created_at TEXT NOT NULL,
       UNIQUE(source_calendar_id, target_calendar_id)
     );
+
+    CREATE TABLE IF NOT EXISTS out_of_office_configs (
+      account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+      enabled INTEGER NOT NULL DEFAULT 0,
+      session_id TEXT NOT NULL,
+      enabled_at TEXT NOT NULL,
+      start_at TEXT NOT NULL,
+      end_at TEXT NOT NULL,
+      subject TEXT NOT NULL DEFAULT 'Out of Office',
+      body_text TEXT NOT NULL DEFAULT '',
+      internal_only INTEGER NOT NULL DEFAULT 0,
+      remote_synced_at TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ooo_sent_log (
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      sender_email TEXT NOT NULL,
+      window_key TEXT NOT NULL,
+      sent_at TEXT NOT NULL,
+      PRIMARY KEY (account_id, sender_email, window_key)
+    );
   `);
 
   const ensureColumn = (table: string, col: string, definition: string): void => {
@@ -342,6 +364,8 @@ export function runMigrations(db: DatabaseSync): void {
   ensureColumn('events', 'mirror_rule_id', 'TEXT');
   ensureColumn('events', 'mirror_source_event_id', 'TEXT');
   ensureColumn('accounts', 'sync_delta_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn('mail_rules', 'match_mode', "TEXT NOT NULL DEFAULT 'all'");
+  ensureColumn('mail_rules', 'conditions_json', 'TEXT');
 
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_events_mirror_rule ON events(mirror_rule_id);
