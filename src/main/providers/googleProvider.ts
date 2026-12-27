@@ -495,19 +495,16 @@ export class GoogleProvider implements ProviderAdapter {
         inReplyToHeader = `In-Reply-To: ${lastHeader}`;
       }
     }
-    const rawMime = [
+    const headerLines = [
       `To: ${input.to.map((a) => a.email).join(', ')}`,
       input.cc?.length ? `Cc: ${input.cc.map((a) => a.email).join(', ')}` : '',
       inReplyToHeader,
       input.autoSubmitted ? 'Auto-Submitted: auto-replied' : '',
       input.autoSubmitted ? 'X-Auto-Response-Suppress: All' : '',
       `Subject: ${input.subject}`,
-      'Content-Type: text/html; charset=utf-8',
-      '',
-      input.bodyHtml || input.bodyText
-    ]
-      .filter(Boolean)
-      .join('\r\n');
+      'Content-Type: text/html; charset=utf-8'
+    ].filter(Boolean);
+    const rawMime = [...headerLines, '', input.bodyHtml || input.bodyText].join('\r\n');
 
     const bodyPayload: Record<string, string> = {
       raw: Buffer.from(rawMime, 'utf8').toString('base64url')

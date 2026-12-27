@@ -466,6 +466,8 @@ export class CalendarsRepo {
       if (base) {
         matchedEvents.push({
           ...base,
+          baseStartAt: base.startAt,
+          baseEndAt: base.endAt,
           startAt: occ.startAt,
           endAt: occ.endAt
         });

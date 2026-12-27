@@ -76,4 +76,28 @@ describe('Meridian 2.0 M3 Task 4: Compound AND/OR Rules Builder, OOO Auto-Respon
       })
     );
   });
+
+  it('displays persistent live OOO status badge (Server-synced vs Disabled) on mount in SettingsView (Important #5)', async () => {
+    installMockMeridian({
+      listOooConfigs: async () => [
+        {
+          accountId: 'acc-work',
+          enabled: true,
+          sessionId: 's-1',
+          enabledAt: '2026-12-27T08:00:00.000Z',
+          startAt: '2026-12-27T00:00:00.000Z',
+          endAt: '2026-12-30T00:00:00.000Z',
+          subject: 'OOO',
+          bodyText: 'Away',
+          internalOnly: false,
+          remoteSyncedAt: '2026-12-27T08:05:00.000Z',
+          updatedAt: '2026-12-27T08:05:00.000Z'
+        }
+      ]
+    });
+    await useAppStore.getState().bootstrap();
+
+    render(<SettingsView />);
+    expect(screen.getByTestId('ooo-status-badge')).toHaveTextContent(/server-synced/i);
+  });
 });

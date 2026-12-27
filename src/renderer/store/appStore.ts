@@ -1106,13 +1106,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (!window.meridian.saveOooConfig) return null;
     const result = await window.meridian.saveOooConfig(input);
     await get().refreshOooConfigs();
-    get().pushToast({
-      tone: result.syncedRemote ? 'success' : 'info',
-      title: input.enabled ? 'Out-of-Office saved' : 'Out-of-Office disabled',
-      detail: result.syncedRemote
-        ? 'Synced natively to your mail server.'
-        : result.remoteNote || 'Local desktop auto-responder saved.'
-    });
+    if (result.remoteStillActive) {
+      get().pushToast({
+        tone: 'warning',
+        title: 'Server-side Out-of-Office still active',
+        detail:
+          result.remoteNote ||
+          'Could not turn off server-side OOO. Re-authenticate or disable it on your mail server.'
+      });
+    } else {
+      get().pushToast({
+        tone: result.syncedRemote ? 'success' : 'info',
+        title: input.enabled ? 'Out-of-Office saved' : 'Out-of-Office disabled',
+        detail: result.syncedRemote
+          ? 'Synced natively to your mail server.'
+          : result.remoteNote || 'Local desktop auto-responder saved.'
+      });
+    }
     return result;
   },
 

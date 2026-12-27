@@ -700,16 +700,26 @@ export class MessagesRepo {
     return rows.map(mapMessage);
   }
 
-  listRecentInboxMessages(limit = 300): Message[] {
-    const rows = this.db
-      .prepare(
-        `SELECT m.* FROM messages m
-         JOIN folders f ON f.id = m.folder_id
-         WHERE f.role = 'inbox' AND m.is_trashed = 0 AND m.is_draft = 0
-         ORDER BY m.date DESC
-         LIMIT ?`
-      )
-      .all(limit) as unknown as MessageRow[];
+  listRecentInboxMessages(limit = 300, accountId?: string): Message[] {
+    const rows = accountId
+      ? (this.db
+          .prepare(
+            `SELECT m.* FROM messages m
+             JOIN folders f ON f.id = m.folder_id
+             WHERE f.role = 'inbox' AND m.is_trashed = 0 AND m.is_draft = 0 AND m.account_id = ?
+             ORDER BY m.date DESC
+             LIMIT ?`
+          )
+          .all(accountId, limit) as unknown as MessageRow[])
+      : (this.db
+          .prepare(
+            `SELECT m.* FROM messages m
+             JOIN folders f ON f.id = m.folder_id
+             WHERE f.role = 'inbox' AND m.is_trashed = 0 AND m.is_draft = 0
+             ORDER BY m.date DESC
+             LIMIT ?`
+          )
+          .all(limit) as unknown as MessageRow[]);
     return rows.map(mapMessage);
   }
 

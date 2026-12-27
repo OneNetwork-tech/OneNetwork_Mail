@@ -106,6 +106,15 @@ export class OooRepo {
     return this.getConfig(accountId);
   }
 
+  markLocalFallbackTakeover(accountId: string, takeoverIso: string): OutOfOfficeConfig | null {
+    this.db
+      .prepare(
+        'UPDATE out_of_office_configs SET remote_synced_at = NULL, enabled_at = ? WHERE account_id = ?'
+      )
+      .run(takeoverIso, accountId);
+    return this.getConfig(accountId);
+  }
+
   hasSentInWindow(accountId: string, senderEmail: string, windowKey: string): boolean {
     const row = this.db
       .prepare(

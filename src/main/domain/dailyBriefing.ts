@@ -58,7 +58,8 @@ export async function buildDailyBriefingData(
     filterMode: 'unread',
     limit: 100
   });
-  const vipUnreadThreads = inboxThreads.filter((t) => t.isVip).slice(0, 6);
+  const allVipUnread = inboxThreads.filter((t) => t.isVip);
+  const vipUnreadThreads = allVipUnread.slice(0, 6);
 
   const dueFollowUps = deps.followUpsRepo.listFollowUps('due');
   const openTasks = deps.tasksRepo.listTasks({ status: 'todo' });
@@ -80,7 +81,7 @@ export async function buildDailyBriefingData(
       conflictCount,
       nextMeetingTitle: nextUpcoming?.title,
       nextMeetingTime,
-      unreadVipCount: vipUnreadThreads.length,
+      unreadVipCount: allVipUnread.length,
       dueFollowUpCount: dueFollowUps.length,
       openTasksCount: openTasks.length,
       highPriorityTasksCount,
@@ -100,7 +101,7 @@ export async function buildDailyBriefingData(
     stats: {
       meetingsToday: meetings.length,
       conflictCount,
-      unreadVipCount: vipUnreadThreads.length,
+      unreadVipCount: allVipUnread.length,
       dueFollowUpCount: dueFollowUps.length,
       openTasksCount: openTasks.length,
       highPriorityTasksCount

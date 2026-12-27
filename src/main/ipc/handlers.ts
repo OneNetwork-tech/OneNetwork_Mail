@@ -605,17 +605,49 @@ export async function saveOooConfigWithRemoteSync(
     const ctx = buildProviderContext(deps, account);
     const remoteRes = await adapter.setOutOfOffice(ctx, saved);
     if (remoteRes.syncedRemote) {
-      saved = deps.oooRepo.setRemoteSyncedAt(account.id, nowIso) ?? saved;
+      // Clear remoteSyncedAt when disabling succeeds; record timestamp when enabling succeeds
+      saved = deps.oooRepo.setRemoteSyncedAt(account.id, saved.enabled ? nowIso : null) ?? saved;
       return { config: saved, syncedRemote: true };
     }
-    saved = deps.oooRepo.setRemoteSyncedAt(account.id, null) ?? saved;
+    if (!saved.enabled && prev?.remoteSyncedAt) {
+      // Disabling server-side OOO failed: keep prev.remoteSyncedAt so UI warns that server OOO is still ON!
+      saved = deps.oooRepo.setRemoteSyncedAt(account.id, prev.remoteSyncedAt) ?? saved;
+      return {
+        config: saved,
+        syncedRemote: false,
+        remoteStillActive: true,
+        remoteNote:
+          remoteRes.remoteNote ||
+          'Warning: Failed to disable server-side Out-of-Office; server may still send auto-replies.'
+      };
+    }
+    if (saved.enabled && prev?.remoteSyncedAt) {
+      // Fallback from server-synced -> local desktop OOO: advance cutoff to nowIso to prevent double-replying Day 1 senders!
+      saved = deps.oooRepo.markLocalFallbackTakeover(account.id, nowIso) ?? saved;
+    } else {
+      saved = deps.oooRepo.setRemoteSyncedAt(account.id, null) ?? saved;
+    }
     return { config: saved, syncedRemote: false, remoteNote: remoteRes.remoteNote };
   } catch (err) {
-    saved = deps.oooRepo.setRemoteSyncedAt(account.id, null) ?? saved;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!saved.enabled && prev?.remoteSyncedAt) {
+      saved = deps.oooRepo.setRemoteSyncedAt(account.id, prev.remoteSyncedAt) ?? saved;
+      return {
+        config: saved,
+        syncedRemote: false,
+        remoteStillActive: true,
+        remoteNote: `Warning: Failed to disable server-side Out-of-Office (${msg}).`
+      };
+    }
+    if (saved.enabled && prev?.remoteSyncedAt) {
+      saved = deps.oooRepo.markLocalFallbackTakeover(account.id, nowIso) ?? saved;
+    } else {
+      saved = deps.oooRepo.setRemoteSyncedAt(account.id, null) ?? saved;
+    }
     return {
       config: saved,
       syncedRemote: false,
-      remoteNote: err instanceof Error ? err.message : String(err)
+      remoteNote: msg
     };
   }
 }

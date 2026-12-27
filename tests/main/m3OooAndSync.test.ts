@@ -455,4 +455,298 @@ describe('Meridian 2.0 M3 Task 2: OooEngine Anti-Loop, Native Gmail/MS OOO Sync 
     const applied = labelsRepo.getLabelsForThreads(['t-r1']).get('t-r1') ?? [];
     expect(applied.map((l) => l.id)).toEqual(['lbl-ok']);
   });
+
+  it('handles failed remote OOO disable warning, fallback takeover cutoff, per-account inbox scoping, and Gmail/MS auto-submitted headers', async () => {
+    const work = accountsRepo.upsertAccount({
+      id: 'acc-w2',
+      name: 'Work',
+      email: 'alex@corp.io',
+      providerType: 'google_oauth',
+      capabilities: { mail: true, calendar: false },
+      color: '#6366f1',
+      config: {}
+    });
+    const busyOther = accountsRepo.upsertAccount({
+      id: 'acc-busy',
+      name: 'Busy',
+      email: 'busy@other.io',
+      providerType: 'demo',
+      capabilities: { mail: true, calendar: false },
+      color: '#10b981',
+      config: {}
+    });
+    const workInbox = accountsRepo.upsertFolder({
+      id: 'f-w2-in',
+      accountId: work.id,
+      remoteId: 'INBOX',
+      name: 'Inbox',
+      role: 'inbox',
+      unreadCount: 0,
+      totalCount: 0,
+      syncCursor: null
+    });
+    const busyInbox = accountsRepo.upsertFolder({
+      id: 'f-busy-in',
+      accountId: busyOther.id,
+      remoteId: 'INBOX',
+      name: 'Inbox',
+      role: 'inbox',
+      unreadCount: 0,
+      totalCount: 0,
+      syncCursor: null
+    });
+
+    const day1 = '2026-12-28T09:00:00.000Z';
+    const day2 = '2026-12-29T09:00:00.000Z';
+    const credStub = {
+      decryptBundle: () => ({ oauthTokens: { accessToken: 'tok', expiresAt: Date.now() + 3600_000 } }),
+      encryptBundle: () => 'enc'
+    } as never;
+
+    // Day 1: Enable & sync OOO natively on server
+    const day1Res = await saveOooConfigWithRemoteSync(
+      {
+        accountsRepo,
+        messagesRepo,
+        calendarsRepo,
+        settingsRepo,
+        oooRepo,
+        credentialStore: credStub,
+        resolveAdapter: () => ({ setOutOfOffice: async () => ({ syncedRemote: true }) })
+      },
+      {
+        accountId: work.id,
+        enabled: true,
+        startAt: day1,
+        endAt: '2026-12-31T23:59:00.000Z',
+        subject: 'OOO',
+        bodyText: 'Away'
+      },
+      day1
+    );
+    expect(day1Res.syncedRemote).toBe(true);
+
+    // Day 1 email already answered by Gmail server
+    messagesRepo.upsertMessage({
+      id: 'm-day1',
+      accountId: work.id,
+      folderId: workInbox.id,
+      remoteUid: 'd1',
+      messageIdHeader: '<d1@test>',
+      threadId: 't-d1',
+      subject: 'Day 1 msg',
+      fromName: 'Alice',
+      fromEmail: 'alice@partner.io',
+      to: [{ email: work.email }],
+      cc: [],
+      bcc: [],
+      snippet: 'hi',
+      bodyText: 'hi',
+      bodyHtml: '<p>hi</p>',
+      date: '2026-12-28T12:00:00.000Z',
+      isRead: false,
+      isStarred: false,
+      isPinned: false,
+      isFocused: true,
+      isArchived: false,
+      isTrashed: false,
+      isDraft: false,
+      snoozedUntil: null,
+      hasAttachments: false,
+      icsPayload: null,
+      icsRsvpStatus: null,
+      createdAt: '2026-12-28T12:00:00.000Z'
+    });
+
+    // Day 2: User edits OOO while offline/403 -> remote fallback must advance cutoff to day2 (Important #1)
+    await saveOooConfigWithRemoteSync(
+      {
+        accountsRepo,
+        messagesRepo,
+        calendarsRepo,
+        settingsRepo,
+        oooRepo,
+        credentialStore: credStub,
+        resolveAdapter: () => ({ setOutOfOffice: async () => ({ syncedRemote: false, remoteNote: 'Offline' }) })
+      },
+      {
+        accountId: work.id,
+        enabled: true,
+        startAt: day1,
+        endAt: '2027-01-02T23:59:00.000Z',
+        subject: 'OOO',
+        bodyText: 'Extended'
+      },
+      day2
+    );
+
+    // Day 2 new email + 105 newer messages on another busy account (Important #3: per-account scoping)
+    messagesRepo.upsertMessage({
+      id: 'm-day2',
+      accountId: work.id,
+      folderId: workInbox.id,
+      remoteUid: 'd2',
+      messageIdHeader: '<d2@test>',
+      threadId: 't-d2',
+      subject: 'Day 2 msg',
+      fromName: 'Bob',
+      fromEmail: 'bob@partner.io',
+      to: [{ email: work.email }],
+      cc: [],
+      bcc: [],
+      snippet: 'hi',
+      bodyText: 'hi',
+      bodyHtml: '<p>hi</p>',
+      date: '2026-12-29T10:00:00.000Z',
+      isRead: false,
+      isStarred: false,
+      isPinned: false,
+      isFocused: true,
+      isArchived: false,
+      isTrashed: false,
+      isDraft: false,
+      snoozedUntil: null,
+      hasAttachments: false,
+      icsPayload: null,
+      icsRsvpStatus: null,
+      createdAt: '2026-12-29T10:00:00.000Z'
+    });
+    for (let i = 0; i < 105; i += 1) {
+      messagesRepo.upsertMessage({
+        id: `m-busy-${i}`,
+        accountId: busyOther.id,
+        folderId: busyInbox.id,
+        remoteUid: `b-${i}`,
+        messageIdHeader: `<b-${i}@other>`,
+        threadId: `t-b-${i}`,
+        subject: `Noise ${i}`,
+        fromName: 'Noise',
+        fromEmail: `noise${i}@other.io`,
+        to: [{ email: busyOther.email }],
+        cc: [],
+        bcc: [],
+        snippet: 'noise',
+        bodyText: 'noise',
+        bodyHtml: '<p>noise</p>',
+        date: '2026-12-29T11:00:00.000Z',
+        isRead: false,
+        isStarred: false,
+        isPinned: false,
+        isFocused: true,
+        isArchived: false,
+        isTrashed: false,
+        isDraft: false,
+        snoozedUntil: null,
+        hasAttachments: false,
+        icsPayload: null,
+        icsRsvpStatus: null,
+        createdAt: '2026-12-29T11:00:00.000Z'
+      });
+    }
+
+    const sentTo: string[] = [];
+    await processOooAutoReplies(
+      {
+        accountsRepo,
+        messagesRepo,
+        oooRepo,
+        sendAutoReply: async (input) => {
+          sentTo.push(input.to[0].email);
+        }
+      },
+      work.id,
+      '2026-12-29T12:00:00.000Z'
+    );
+    // Day 1 Alice skipped (cutoff advanced to day2); Day 2 Bob replied despite 105 messages on busyOther!
+    expect(sentTo).toEqual(['bob@partner.io']);
+
+    // Critical #2: Failed remote disable of a previously remote-synced config reports remoteStillActive = true and preserves remoteSyncedAt
+    oooRepo.setRemoteSyncedAt(work.id, day1);
+    const failedDisable = await saveOooConfigWithRemoteSync(
+      {
+        accountsRepo,
+        messagesRepo,
+        calendarsRepo,
+        settingsRepo,
+        oooRepo,
+        credentialStore: credStub,
+        resolveAdapter: () => ({
+          setOutOfOffice: async () => ({ syncedRemote: false, remoteNote: 'HTTP 403' })
+        })
+      },
+      {
+        accountId: work.id,
+        enabled: false,
+        startAt: day1,
+        endAt: '2027-01-02T23:59:00.000Z',
+        subject: 'OOO',
+        bodyText: 'Extended'
+      },
+      '2026-12-29T13:00:00.000Z'
+    );
+    expect(failedDisable.remoteStillActive).toBe(true);
+    expect(failedDisable.config.remoteSyncedAt).toBe(day1);
+
+    // Important #2: GoogleProvider.sendMail preserves \r\n\r\n header/body separator with Auto-Submitted, and MicrosoftProvider sends X-Auto-Response-Suppress
+    let capturedGmailRaw = '';
+    const gProv = new GoogleProvider(
+      vi.fn(async (_u, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { raw?: string };
+        capturedGmailRaw = Buffer.from(body.raw ?? '', 'base64url').toString('utf8');
+        return new Response(JSON.stringify({ id: 'g-1', threadId: 'gt-1' }), { status: 200 });
+      }) as unknown as typeof fetch
+    );
+    await gProv.sendMail(
+      {
+        account: work,
+        secrets: { oauthTokens: { accessToken: 'tok', expiresAt: Date.now() + 3600_000 } },
+        accountsRepo,
+        messagesRepo,
+        calendarsRepo,
+        settingsRepo,
+        updateSecrets: () => {}
+      },
+      {
+        accountId: work.id,
+        to: [{ email: 'bob@partner.io' }],
+        subject: 'OOO',
+        bodyText: 'Away',
+        bodyHtml: '<p>Away</p>',
+        autoSubmitted: true
+      }
+    );
+    expect(capturedGmailRaw).toContain('Auto-Submitted: auto-replied');
+    expect(capturedGmailRaw).toContain('\r\n\r\n<p>Away</p>');
+
+    let capturedMsBody: Record<string, unknown> = {};
+    const msProv = new MicrosoftProvider(
+      vi.fn(async (_u, init) => {
+        capturedMsBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        return new Response('', { status: 202 });
+      }) as unknown as typeof fetch
+    );
+    await msProv.sendMail(
+      {
+        account: work,
+        secrets: { oauthTokens: { accessToken: 'tok', expiresAt: Date.now() + 3600_000 } },
+        accountsRepo,
+        messagesRepo,
+        calendarsRepo,
+        settingsRepo,
+        updateSecrets: () => {}
+      },
+      {
+        accountId: work.id,
+        to: [{ email: 'bob@partner.io' }],
+        subject: 'OOO',
+        bodyText: 'Away',
+        bodyHtml: '<p>Away</p>',
+        autoSubmitted: true
+      }
+    );
+    const msMsg = capturedMsBody.message as { internetMessageHeaders?: Array<{ name: string; value: string }> };
+    expect(msMsg.internetMessageHeaders).toEqual(
+      expect.arrayContaining([{ name: 'X-Auto-Response-Suppress', value: 'All' }])
+    );
+  });
 });

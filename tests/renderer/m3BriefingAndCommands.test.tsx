@@ -78,4 +78,51 @@ describe('Meridian 2.0 M3 Task 3: BriefingView, NL Search Chips & Actionable Com
     expect(api.saveEvent).not.toHaveBeenCalled();
     expect(useAppStore.getState().eventEditorDraft?.title).toBe('Roadmap Review');
   });
+
+  it('opens recurring calendar hits from UnifiedSearchModal with master baseStartAt and occurrenceOriginalStartAt (Critical #1)', async () => {
+    installMockMeridian({
+      unifiedSearch: async () => ({
+        messages: [],
+        events: [
+          {
+            id: 'rec-1',
+            accountId: 'acc-work',
+            calendarId: 'cal-work',
+            remoteUid: 'uid-rec-1',
+            etag: null,
+            title: 'Morning Standup',
+            description: '',
+            location: '',
+            meetingUrl: null,
+            startAt: '2026-12-28T09:30:00.000Z',
+            endAt: '2026-12-28T10:00:00.000Z',
+            baseStartAt: '2026-12-21T09:30:00.000Z',
+            baseEndAt: '2026-12-21T10:00:00.000Z',
+            isAllDay: false,
+            timezone: 'UTC',
+            rrule: 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR',
+            status: 'confirmed',
+            rsvpStatus: 'accepted',
+            attendees: [],
+            reminderMinutes: 10,
+            sourceMessageId: null,
+            updatedAt: '2026-12-21T09:00:00.000Z'
+          }
+        ]
+      })
+    });
+    await useAppStore.getState().bootstrap();
+    useAppStore.getState().setSearchOpen(true);
+
+    const user = userEvent.setup();
+    render(<UnifiedSearchModal />);
+
+    await user.type(screen.getByPlaceholderText(/search emails and calendar/i), 'today');
+    const hit = await screen.findByRole('button', { name: /morning standup/i });
+    await user.click(hit);
+
+    const draft = useAppStore.getState().eventEditorDraft;
+    expect(draft?.startAt).toBe('2026-12-21T09:30:00.000Z');
+    expect(draft?.occurrenceOriginalStartAt).toBe('2026-12-28T09:30:00.000Z');
+  });
 });

@@ -180,7 +180,7 @@ describe('Meridian 2.0 M3 Task 1: NL Parser, Compound Rules, NL Search, OooRepo 
     ).toEqual({ isPinned: true });
   });
 
-  it('executes NL filters in MessagesRepo.searchMessages and expands recurring events in CalendarsRepo.searchEvents (Review Focus #5)', () => {
+  it('executes NL filters in MessagesRepo.searchMessages and expands recurring events in CalendarsRepo.searchEvents (Review Focus #5)', async () => {
     seedDemoWorkspace({ accountsRepo, messagesRepo, calendarsRepo });
 
     // Mail-only filter queries work even with no FTS freeText
@@ -223,7 +223,52 @@ describe('Meridian 2.0 M3 Task 1: NL Parser, Compound Rules, NL Search, OooRepo 
       updatedAt: monday.toISOString()
     });
     const todayEvents = calendarsRepo.searchEvents('today', { now: monday });
-    expect(todayEvents.some((e) => e.title === 'Morning Standup Sync')).toBe(true);
+    const matchedStandup = todayEvents.find((e) => e.title === 'Morning Standup Sync');
+    expect(matchedStandup).toBeDefined();
+    // Critical #1: recurring date search preserves master baseStartAt/baseEndAt separately from occurrence startAt
+    expect(matchedStandup?.baseStartAt).toBe(new Date(2026, 11, 21, 9, 30, 0, 0).toISOString());
+    expect(new Date(matchedStandup!.startAt).getDate()).toBe(28);
+
+    // Important #4: Daily Briefing counts ALL unread VIPs (not capped at displayed 6)
+    const workInbox = accountsRepo.getFolderByRole('demo-work', 'inbox')!;
+    for (let i = 0; i < 8; i += 1) {
+      messagesRepo.upsertMessage({
+        id: `vip-extra-${i}`,
+        accountId: 'demo-work',
+        folderId: workInbox.id,
+        remoteUid: `vip-${i}`,
+        messageIdHeader: `<vip-${i}@northstar.io>`,
+        threadId: `vip-thread-extra-${i}`,
+        subject: `VIP Update #${i}`,
+        fromName: 'Elena Vance',
+        fromEmail: 'elena.vance@northstar.io',
+        to: [{ email: 'alex@northstar.io' }],
+        cc: [],
+        bcc: [],
+        snippet: 'Important update',
+        bodyText: 'Important update',
+        bodyHtml: '<p>Important update</p>',
+        date: monday.toISOString(),
+        isRead: false,
+        isStarred: false,
+        isPinned: false,
+        isFocused: true,
+        isArchived: false,
+        isTrashed: false,
+        isDraft: false,
+        snoozedUntil: null,
+        hasAttachments: false,
+        icsPayload: null,
+        icsRsvpStatus: null,
+        createdAt: monday.toISOString()
+      });
+    }
+    const briefingManyVips = await buildDailyBriefingData(
+      { accountsRepo, messagesRepo, calendarsRepo, followUpsRepo, tasksRepo },
+      { nowIso: monday.toISOString(), aiConfig: { provider: 'local' }, enhanceWithAi: false }
+    );
+    expect(briefingManyVips.vipUnreadThreads).toHaveLength(6);
+    expect(briefingManyVips.stats.unreadVipCount).toBeGreaterThanOrEqual(8);
   });
 
   it('tracks OooRepo session_id across date edits and assembles offline Daily Briefing data', async () => {

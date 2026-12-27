@@ -727,17 +727,46 @@ export function SettingsView(): React.ReactElement {
 
         {/* Per-Account Out-of-Office Auto-Responders */}
         <section className="space-y-4 rounded-2xl border p-5" style={{ backgroundColor: 'var(--bg-panel)' }}>
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Plane className="h-4 w-4 text-emerald-400" />
-              <div>
-                <h2 className="text-sm font-semibold">Out-of-Office Auto-Responders</h2>
-                <p className="text-slate-400">
-                  Loop-safe auto-replies per account (syncs natively to Gmail/Microsoft servers when authorized, or runs locally).
-                </p>
+          {(() => {
+            const activeOoo = oooConfigs.find(
+              (c) => c.accountId === (oooAccountId || mailAccounts[0]?.id)
+            );
+            const badgeText =
+              activeOoo?.enabled && activeOoo.remoteSyncedAt
+                ? 'Server-synced'
+                : !activeOoo?.enabled && activeOoo?.remoteSyncedAt
+                  ? 'Server OOO still active'
+                  : activeOoo?.enabled
+                    ? 'Desktop active'
+                    : 'Disabled';
+            const badgeTone =
+              activeOoo?.enabled && activeOoo.remoteSyncedAt
+                ? 'bg-emerald-500/15 text-emerald-300'
+                : !activeOoo?.enabled && activeOoo?.remoteSyncedAt
+                  ? 'bg-amber-500/20 text-amber-300'
+                  : activeOoo?.enabled
+                    ? 'bg-indigo-500/15 text-indigo-300'
+                    : 'bg-slate-500/15 text-slate-400';
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Plane className="h-4 w-4 text-emerald-400" />
+                  <div>
+                    <h2 className="text-sm font-semibold">Out-of-Office Auto-Responders</h2>
+                    <p className="text-slate-400">
+                      Loop-safe auto-replies per account (syncs natively to Gmail/Microsoft servers when authorized, or runs locally).
+                    </p>
+                  </div>
+                </div>
+                <span
+                  data-testid="ooo-status-badge"
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badgeTone}`}
+                >
+                  {badgeText}
+                </span>
               </div>
-            </div>
-          </div>
+            );
+          })()}
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div>

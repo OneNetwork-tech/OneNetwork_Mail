@@ -397,7 +397,12 @@ export class MicrosoftProvider implements ProviderAdapter {
           subject: input.subject,
           body: { contentType: 'HTML', content: input.bodyHtml || input.bodyText },
           toRecipients: input.to.map((a) => ({ emailAddress: { address: a.email, name: a.name } })),
-          ccRecipients: (input.cc ?? []).map((a) => ({ emailAddress: { address: a.email, name: a.name } }))
+          ccRecipients: (input.cc ?? []).map((a) => ({ emailAddress: { address: a.email, name: a.name } })),
+          ...(input.autoSubmitted
+            ? {
+                internetMessageHeaders: [{ name: 'X-Auto-Response-Suppress', value: 'All' }]
+              }
+            : {})
         }
       })
     });

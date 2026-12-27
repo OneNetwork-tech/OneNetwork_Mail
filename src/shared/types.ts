@@ -736,6 +736,7 @@ export interface OutOfOfficeInput {
 export interface OutOfOfficeSaveResult {
   config: OutOfOfficeConfig;
   syncedRemote: boolean;
+  remoteStillActive?: boolean;
   remoteNote?: string;
 }
 

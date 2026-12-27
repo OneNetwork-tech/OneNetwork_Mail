@@ -70,9 +70,7 @@ export async function processOooAutoReplies(
       .filter(Boolean)
   );
 
-  const recentInbox = deps.messagesRepo
-    .listRecentInboxMessages(100)
-    .filter((m) => m.accountId === accountId);
+  const recentInbox = deps.messagesRepo.listRecentInboxMessages(100, accountId);
 
   let sent = 0;
   for (const msg of recentInbox) {
