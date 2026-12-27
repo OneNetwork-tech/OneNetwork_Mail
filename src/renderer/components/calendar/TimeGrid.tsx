@@ -1,5 +1,5 @@
-import React from 'react';
-import { AlertTriangle, Repeat, Video } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Repeat, Shield, Video } from 'lucide-react';
 import type { ExpandedEventOccurrence } from '../../../shared/types';
 import type { CalendarViewMode } from '../../store/appStore';
 
@@ -7,6 +7,8 @@ interface TimeGridProps {
   mode: CalendarViewMode;
   anchorDate: string;
   events: ExpandedEventOccurrence[];
+  secondaryTimezone?: string;
+  readOnlyCalendarIds?: Set<string>;
   onSlotClick: (startIso: string, endIso: string) => void;
   onEventClick: (event: ExpandedEventOccurrence) => void;
   onEventReschedule?: (event: ExpandedEventOccurrence, newStartIso: string, newEndIso: string) => void;
@@ -23,10 +25,75 @@ interface TimeGridProps {
     startIso: string,
     endIso: string
   ) => void;
+  onTaskDropOnSlot?: (
+    taskPayload: {
+      taskId: string;
+      title: string;
+      durationMinutes: number;
+    },
+    startIso: string,
+    endIso: string
+  ) => void;
 }
 
 const HOURS = Array.from({ length: 24 }, (_, i) => i); // Full 24h day (00:00 -> 23:00)
 const HOUR_HEIGHT = 52;
+
+function toLocalDayKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function getValidTimezone(tz?: string): string | null {
+  if (!tz || !tz.trim()) return null;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(new Date());
+    return tz;
+  } catch {
+    return null;
+  }
+}
+
+function getTimezoneShortName(day: Date, tz: string): string {
+  try {
+    const ref = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 12, 0, 0, 0);
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      timeZoneName: 'short'
+    }).formatToParts(ref);
+    return parts.find((p) => p.type === 'timeZoneName')?.value ?? tz;
+  } catch {
+    return tz;
+  }
+}
+
+function formatHourInTimezone(day: Date, hour: number, tz: string): string {
+  try {
+    const dt = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour, 0, 0, 0);
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      hour: 'numeric',
+      hour12: true
+    }).format(dt);
+  } catch {
+    return formatHour(hour);
+  }
+}
+
+function clampEndMsToDay(origStartMs: number, candidateEndMs: number): number {
+  const startDate = new Date(origStartMs);
+  const minEndMs = origStartMs + 15 * 60_000;
+  const dayEndMs = new Date(
+    startDate.getFullYear(),
+    startDate.getMonth(),
+    startDate.getDate(),
+    23,
+    59,
+    0,
+    0
+  ).getTime();
+  const maxEndMs = Math.max(minEndMs, dayEndMs);
+  return Math.min(maxEndMs, Math.max(minEndMs, candidateEndMs));
+}
 
 function parseLocalDate(str: string): Date {
   const [y, m, d] = str.split('-').map(Number);
@@ -118,12 +185,98 @@ export function TimeGrid({
   mode,
   anchorDate,
   events,
+  secondaryTimezone,
+  readOnlyCalendarIds,
   onSlotClick,
   onEventClick,
   onEventReschedule,
-  onThreadDropOnSlot
+  onThreadDropOnSlot,
+  onTaskDropOnSlot
 }: TimeGridProps): React.ReactElement {
   const now = new Date();
+  const [resizing, setResizing] = useState<{ occurrenceId: string; previewEndMs: number } | null>(
+    null
+  );
+  const cleanupResizeRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cleanupResizeRef.current?.();
+      cleanupResizeRef.current = null;
+    };
+  }, []);
+
+  const beginPointerResize = (
+    event: ExpandedEventOccurrence,
+    e: React.PointerEvent<HTMLDivElement>
+  ): void => {
+    if (!onEventReschedule) return;
+    e.stopPropagation();
+    e.preventDefault();
+    cleanupResizeRef.current?.();
+
+    const origStartMs = new Date(event.startAt).getTime();
+    const origEndMs = new Date(event.endAt).getTime();
+    const startY = Number.isFinite(e.clientY) ? e.clientY : 0;
+    let latestEndMs = origEndMs;
+
+    setResizing({ occurrenceId: event.occurrenceId, previewEndMs: origEndMs });
+
+    const computeNextEndMs = (clientY: number): number => {
+      if (!Number.isFinite(clientY)) return latestEndMs;
+      const deltaPx = clientY - startY;
+      const snappedMin = Math.round(((deltaPx / HOUR_HEIGHT) * 60) / 15) * 15;
+      return clampEndMsToDay(origStartMs, origEndMs + snappedMin * 60_000);
+    };
+
+    const detach = (): void => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      cleanupResizeRef.current = null;
+    };
+
+    const onMove = (moveEvent: PointerEvent): void => {
+      latestEndMs = computeNextEndMs(moveEvent.clientY);
+      setResizing({ occurrenceId: event.occurrenceId, previewEndMs: latestEndMs });
+    };
+
+    const onUp = (upEvent: PointerEvent): void => {
+      latestEndMs = computeNextEndMs(upEvent.clientY);
+      detach();
+      setResizing(null);
+      if (latestEndMs !== origEndMs) {
+        onEventReschedule(event, event.startAt, new Date(latestEndMs).toISOString());
+      }
+    };
+
+    const onCancel = (): void => {
+      detach();
+      setResizing(null);
+    };
+
+    cleanupResizeRef.current = detach;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
+
+  const handleResizeKeyDown = (
+    event: ExpandedEventOccurrence,
+    e: React.KeyboardEvent<HTMLDivElement>
+  ): void => {
+    if (!onEventReschedule) return;
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    e.stopPropagation();
+    const origStartMs = new Date(event.startAt).getTime();
+    const origEndMs = new Date(event.endAt).getTime();
+    const deltaMs = e.key === 'ArrowDown' ? 15 * 60_000 : -15 * 60_000;
+    const nextEndMs = clampEndMsToDay(origStartMs, origEndMs + deltaMs);
+    if (nextEndMs !== origEndMs) {
+      onEventReschedule(event, event.startAt, new Date(nextEndMs).toISOString());
+    }
+  };
 
   if (mode === 'agenda') {
     const sorted = [...events].sort((a, b) => a.startAt.localeCompare(b.startAt));
@@ -262,6 +415,9 @@ export function TimeGrid({
 
   // Day / Work Week / Week hourly timeline
   const columns = buildColumns(anchorDate, mode);
+  const validSecondaryTz = getValidTimezone(secondaryTimezone);
+  const secondaryTzLabel =
+    validSecondaryTz && columns[0] ? getTimezoneShortName(columns[0], validSecondaryTz) : null;
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
   const nowTopPx = (nowMinutes / 60) * HOUR_HEIGHT;
 
@@ -269,7 +425,18 @@ export function TimeGrid({
     <div className="flex flex-1 flex-col overflow-hidden">
       {/* Column Day Headers */}
       <div className="flex shrink-0 border-b" style={{ backgroundColor: 'var(--bg-sidebar)' }}>
-        <div className="w-16 shrink-0 border-r" />
+        {validSecondaryTz && (
+          <div
+            data-testid="secondary-tz-header"
+            className="flex w-16 shrink-0 items-end justify-end border-r px-2 pb-1.5 text-[10px] font-semibold text-indigo-400"
+            title={validSecondaryTz}
+          >
+            {secondaryTzLabel}
+          </div>
+        )}
+        <div className="flex w-16 shrink-0 items-end justify-end border-r px-2 pb-1.5 text-[10px] font-medium text-slate-500">
+          {validSecondaryTz ? 'Local' : ''}
+        </div>
         <div
           className="grid flex-1 divide-x"
           style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` }}
@@ -313,7 +480,26 @@ export function TimeGrid({
       {/* Scrollable Hourly Grid */}
       <div className="flex-1 overflow-y-auto">
         <div className="relative flex" style={{ height: HOURS.length * HOUR_HEIGHT }}>
-          {/* Time Labels */}
+          {/* Secondary Timezone Rail */}
+          {validSecondaryTz && columns[0] && (
+            <div
+              data-testid="secondary-tz-rail"
+              className="w-16 shrink-0 border-r text-right"
+              style={{ backgroundColor: 'var(--bg-sidebar)' }}
+            >
+              {HOURS.map((h) => (
+                <div
+                  key={h}
+                  className="pr-2 text-[10px] font-medium text-indigo-400/80"
+                  style={{ height: HOUR_HEIGHT }}
+                >
+                  {formatHourInTimezone(columns[0], h, validSecondaryTz)}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Local Time Labels */}
           <div className="w-16 shrink-0 border-r text-right">
             {HOURS.map((h) => (
               <div
@@ -333,6 +519,7 @@ export function TimeGrid({
           >
             {columns.map((day) => {
               const isToday = day.toDateString() === now.toDateString();
+              const dayKey = toLocalDayKey(day);
               const dayEvents = events.filter((e) => eventOverlapsLocalDay(e.startAt, e.endAt, day));
               const positioned = layoutDayEvents(dayEvents);
 
@@ -342,6 +529,7 @@ export function TimeGrid({
                   {HOURS.map((hour) => (
                     <div
                       key={hour}
+                      data-testid={`timegrid-slot-${dayKey}-${hour}`}
                       onDragOver={(e) => {
                         e.preventDefault();
                         e.dataTransfer.dropEffect = 'move';
@@ -352,6 +540,23 @@ export function TimeGrid({
                         s.setHours(hour, 0, 0, 0);
                         const defaultEnd = new Date(day);
                         defaultEnd.setHours(hour + 1, 0, 0, 0);
+
+                        const taskJson = e.dataTransfer.getData('application/x-meridian-task');
+                        if (taskJson && onTaskDropOnSlot) {
+                          try {
+                            const parsed = JSON.parse(taskJson) as {
+                              taskId: string;
+                              title: string;
+                              durationMinutes: number;
+                            };
+                            const durMin = Math.max(15, Number(parsed.durationMinutes) || 30);
+                            const taskEnd = new Date(s.getTime() + durMin * 60_000);
+                            onTaskDropOnSlot(parsed, s.toISOString(), taskEnd.toISOString());
+                          } catch {
+                            // Ignore malformed task payload
+                          }
+                          return;
+                        }
 
                         const threadJson = e.dataTransfer.getData('application/x-meridian-thread');
                         if (threadJson && onThreadDropOnSlot) {
@@ -366,7 +571,11 @@ export function TimeGrid({
                         const occId = e.dataTransfer.getData('application/x-meridian-event');
                         if (occId && onEventReschedule) {
                           const dragged = events.find((ev) => ev.occurrenceId === occId);
-                          if (dragged) {
+                          if (
+                            dragged &&
+                            !dragged.mirrorRuleId &&
+                            !readOnlyCalendarIds?.has(dragged.calendarId)
+                          ) {
                             const origDurationMs = Math.max(
                               30 * 60_000,
                               new Date(dragged.endAt).getTime() - new Date(dragged.startAt).getTime()
@@ -403,23 +612,34 @@ export function TimeGrid({
                   {positioned.map(({ event, colIndex, colCount, topPx, heightPx }) => {
                     const widthPct = 100 / colCount;
                     const leftPct = colIndex * widthPct;
+                    const isMirrored = Boolean(event.mirrorRuleId);
+                    const isReadOnly = Boolean(readOnlyCalendarIds?.has(event.calendarId));
+                    const canEdit = !isMirrored && !isReadOnly;
+
+                    const isBeingResized =
+                      resizing?.occurrenceId === event.occurrenceId &&
+                      Number.isFinite(resizing.previewEndMs);
+                    const effectiveEndIso = isBeingResized
+                      ? new Date(resizing.previewEndMs).toISOString()
+                      : event.endAt;
+                    const startMs = new Date(event.startAt).getTime();
+                    const effectiveDurationMin = Math.max(
+                      15,
+                      Math.round((new Date(effectiveEndIso).getTime() - startMs) / 60_000)
+                    );
+                    const displayHeightPx = isBeingResized
+                      ? Math.max(20, (effectiveDurationMin / 60) * HOUR_HEIGHT)
+                      : heightPx;
+
                     return (
-                      <button
+                      <div
                         key={event.occurrenceId}
-                        type="button"
-                        draggable
-                        onDragStart={(e) => {
-                          e.dataTransfer.setData('application/x-meridian-event', event.occurrenceId);
-                          e.dataTransfer.effectAllowed = 'move';
-                        }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onEventClick(event);
-                        }}
-                        className="group/ev absolute z-10 overflow-hidden rounded-lg border px-2 py-1 text-left shadow-sm transition hover:brightness-110"
+                        className={`group/ev absolute z-10 overflow-hidden rounded-lg border shadow-sm transition hover:brightness-110 ${
+                          isMirrored ? 'border-dashed opacity-85' : ''
+                        }`}
                         style={{
                           top: topPx + 1,
-                          height: heightPx - 2,
+                          height: Math.max(22, displayHeightPx - 2),
                           left: `calc(${leftPct}% + 2px)`,
                           width: `calc(${widthPct}% - 4px)`,
                           backgroundColor: `${event.calendarColor}28`,
@@ -428,36 +648,61 @@ export function TimeGrid({
                           borderLeftColor: event.calendarColor
                         }}
                       >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="truncate text-[11px] font-semibold">
-                            {event.title}
-                          </span>
-                          {event.conflictCount > 0 && (
-                            <span className="flex shrink-0 items-center gap-0.5 rounded bg-amber-500/20 px-1 text-[9px] font-semibold text-amber-300">
-                              <AlertTriangle className="h-2.5 w-2.5" />
-                              Overlap
+                        <button
+                          type="button"
+                          draggable={canEdit}
+                          onDragStart={(e) => {
+                            if (!canEdit) {
+                              e.preventDefault();
+                              return;
+                            }
+                            e.dataTransfer.setData('application/x-meridian-event', event.occurrenceId);
+                            e.dataTransfer.effectAllowed = 'move';
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEventClick(event);
+                          }}
+                          className="block h-full w-full px-2 py-1 text-left"
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="flex min-w-0 items-center gap-1 truncate text-[11px] font-semibold">
+                              {isMirrored && (
+                                <Shield
+                                  className="h-3 w-3 shrink-0 text-indigo-300"
+                                  aria-label="Privacy Shield mirror"
+                                />
+                              )}
+                              <span className="truncate">{event.title}</span>
                             </span>
-                          )}
-                        </div>
-                        <div className="truncate text-[10px] text-slate-300">
-                          {formatTimeRange(event.startAt, event.endAt)}
-                        </div>
-                        {onEventReschedule && (
-                          <span
-                            title="Extend +30 min"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const nextEnd = new Date(
-                                new Date(event.endAt).getTime() + 30 * 60_000
-                              ).toISOString();
-                              onEventReschedule(event, event.startAt, nextEnd);
-                            }}
-                            className="absolute bottom-0 left-0 right-0 hidden h-2 cursor-ns-resize items-center justify-center bg-white/15 text-[8px] font-bold text-white/90 group-hover/ev:flex"
+                            {event.conflictCount > 0 && (
+                              <span className="flex shrink-0 items-center gap-0.5 rounded bg-amber-500/20 px-1 text-[9px] font-semibold text-amber-300">
+                                <AlertTriangle className="h-2.5 w-2.5" />
+                                Overlap
+                              </span>
+                            )}
+                          </div>
+                          <div className="truncate text-[10px] text-slate-300">
+                            {formatTimeRange(event.startAt, effectiveEndIso)}
+                          </div>
+                        </button>
+                        {onEventReschedule && canEdit && (
+                          <div
+                            role="slider"
+                            tabIndex={0}
+                            aria-label={`Resize ${event.title}`}
+                            aria-valuemin={15}
+                            aria-valuemax={1440}
+                            aria-valuenow={effectiveDurationMin}
+                            title="Drag edge or press ArrowUp/ArrowDown to resize (15m steps)"
+                            onPointerDown={(e) => beginPointerResize(event, e)}
+                            onKeyDown={(e) => handleResizeKeyDown(event, e)}
+                            className="absolute bottom-0 left-0 right-0 z-20 flex h-2 cursor-ns-resize items-center justify-center bg-white/15 opacity-0 transition hover:bg-indigo-400/50 focus:opacity-100 group-hover/ev:opacity-100"
                           >
-                            +30m
-                          </span>
+                            <span className="h-0.5 w-6 rounded-full bg-white/70" />
+                          </div>
                         )}
-                      </button>
+                      </div>
                     );
                   })}
                 </div>

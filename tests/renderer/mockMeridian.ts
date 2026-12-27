@@ -3,6 +3,7 @@ import type { MeridianApi } from '../../src/shared/ipc';
 import type {
   Account,
   AppSettings,
+  BusyMirrorRule,
   Calendar,
   EmailSignature,
   EmailTemplate,
@@ -15,6 +16,7 @@ import type {
   SanitizedMessage,
   ScheduledSend,
   SenderSummary,
+  TaskItem,
   ThreadSummary
 } from '../../src/shared/types';
 
@@ -261,8 +263,53 @@ export const DEFAULT_TEST_SETTINGS: AppSettings = {
   aiProvider: 'local',
   aiModel: 'gemini-2.5-flash',
   aiBaseUrl: '',
-  aiApiKeyConfigured: false
+  aiApiKeyConfigured: false,
+  secondaryTimezone: '',
+  focusTimeCalendarId: '',
+  focusTimeDailyMinutes: 120,
+  focusTimeStartHour: 9,
+  focusTimeEndHour: 12
 };
+
+export const SAMPLE_TASKS: TaskItem[] = [
+  {
+    id: 'task-1',
+    title: 'Finalize Q1 launch checklist',
+    notes: 'Confirm sign-off with Elena',
+    dueDate: '2026-12-28',
+    priority: 'high',
+    status: 'todo',
+    durationMinutes: 45,
+    sourceMessageId: 'm-1',
+    scheduledEventId: null,
+    createdAt: '2026-12-27T08:00:00.000Z',
+    updatedAt: '2026-12-27T08:00:00.000Z'
+  },
+  {
+    id: 'task-2',
+    title: 'Book flight check-in',
+    notes: '',
+    dueDate: null,
+    priority: 'low',
+    status: 'done',
+    durationMinutes: 15,
+    sourceMessageId: null,
+    scheduledEventId: null,
+    createdAt: '2026-12-26T08:00:00.000Z',
+    updatedAt: '2026-12-26T09:00:00.000Z'
+  }
+];
+
+export const SAMPLE_MIRROR_RULES: BusyMirrorRule[] = [
+  {
+    id: 'rule-m-1',
+    sourceCalendarId: 'cal-personal',
+    targetCalendarId: 'cal-work',
+    label: 'Busy',
+    enabled: true,
+    createdAt: '2026-12-27T08:00:00.000Z'
+  }
+];
 
 export const SAMPLE_LABELS: Label[] = [
   { id: 'lbl-vip', name: 'VIP Clients', color: '#f59e0b', threadCount: 1, createdAt: '2026-12-16T08:00:00.000Z' },
@@ -610,6 +657,65 @@ export function installMockMeridian(overrides?: Partial<MeridianApi>): MeridianA
         }
       ]
     })),
+    scheduleFocusTime: vi.fn(async () => ({ scheduled: 3 })),
+    listTasks: vi.fn(async () => SAMPLE_TASKS),
+    saveTask: vi.fn(async (input) => ({
+      id: input.id ?? 'task-new',
+      title: input.title,
+      notes: input.notes ?? '',
+      dueDate: input.dueDate ?? null,
+      priority: input.priority ?? 'medium',
+      status: input.status ?? 'todo',
+      durationMinutes: input.durationMinutes ?? 30,
+      sourceMessageId: input.sourceMessageId ?? null,
+      scheduledEventId: input.scheduledEventId ?? null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    })),
+    toggleTask: vi.fn(async (taskId) => ({
+      ...(SAMPLE_TASKS.find((t) => t.id === taskId) ?? SAMPLE_TASKS[0]),
+      status: 'done' as const
+    })),
+    deleteTask: vi.fn(async () => {}),
+    scheduleTaskOnSlot: vi.fn(async (taskId, calendarId, startIso) => ({
+      task: {
+        ...(SAMPLE_TASKS.find((t) => t.id === taskId) ?? SAMPLE_TASKS[0]),
+        scheduledEventId: 'ev-task-1'
+      },
+      event: {
+        id: 'ev-task-1',
+        accountId: 'acc-work',
+        calendarId,
+        remoteUid: 'uid-task-1',
+        etag: null,
+        title: 'Finalize Q1 launch checklist',
+        description: '',
+        location: '',
+        meetingUrl: null,
+        startAt: startIso,
+        endAt: new Date(new Date(startIso).getTime() + 45 * 60_000).toISOString(),
+        isAllDay: false,
+        timezone: 'UTC',
+        rrule: null,
+        status: 'confirmed' as const,
+        rsvpStatus: 'accepted' as const,
+        attendees: [],
+        reminderMinutes: 10,
+        sourceMessageId: 'm-1',
+        updatedAt: new Date().toISOString()
+      }
+    })),
+    listMirrorRules: vi.fn(async () => SAMPLE_MIRROR_RULES),
+    saveMirrorRule: vi.fn(async (input) => ({
+      id: input.id ?? 'rule-m-new',
+      sourceCalendarId: input.sourceCalendarId,
+      targetCalendarId: input.targetCalendarId,
+      label: input.label ?? 'Busy',
+      enabled: input.enabled ?? true,
+      createdAt: new Date().toISOString()
+    })),
+    deleteMirrorRule: vi.fn(async () => {}),
+    syncBusyMirrors: vi.fn(async () => ({ created: 1, updated: 0, deleted: 0 })),
     summarizeThread: vi.fn(async () => ({
       summary: 'Elena invited Alex to Q1 Roadmap Kickoff.',
       actionItems: ['RSVP for tomorrow at 2 PM'],

@@ -124,6 +124,8 @@ export function EventEditorModal(): React.ReactElement | null {
   const writableCalendars = calendars.filter((c) => !c.readOnly);
   const selectedCal = calendars.find((c) => c.id === calendarId);
   const isReadOnly = Boolean(selectedCal?.readOnly);
+  const isMirrored = Boolean(draft.mirrorRuleId);
+  const isLocked = isReadOnly || isMirrored;
   const isRecurringOccurrenceEdit = Boolean(draft.id && draft.rrule && draft.occurrenceOriginalStartAt);
 
   const handleGenerateBrief = async (): Promise<void> => {
@@ -143,7 +145,7 @@ export function EventEditorModal(): React.ReactElement | null {
 
   const handleSubmit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
-    if (isReadOnly || !title.trim() || !selectedCal) return;
+    if (isLocked || !title.trim() || !selectedCal) return;
 
     const startDate = new Date(startStr);
     const endDate = new Date(endStr);
@@ -488,6 +490,13 @@ export function EventEditorModal(): React.ReactElement | null {
             </div>
           )}
 
+          {isMirrored && (
+            <div className="rounded-lg bg-indigo-500/15 px-3 py-2 text-indigo-300">
+              This Busy block is managed automatically by a Privacy Shield mirror rule. Edit the
+              source event or adjust rules in Busy Mirroring.
+            </div>
+          )}
+
           {isReadOnly && (
             <div className="rounded-lg bg-amber-500/15 px-3 py-2 text-amber-300">
               This event belongs to a read-only calendar and cannot be edited.
@@ -501,7 +510,7 @@ export function EventEditorModal(): React.ReactElement | null {
           )}
 
           <div className="flex items-center justify-between border-t pt-3">
-            {draft.id && !isReadOnly ? (
+            {draft.id && !isLocked ? (
               <button
                 type="button"
                 onClick={() => void handleDelete()}
@@ -524,7 +533,7 @@ export function EventEditorModal(): React.ReactElement | null {
               </button>
               <button
                 type="submit"
-                disabled={isReadOnly}
+                disabled={isLocked}
                 className="rounded-lg bg-indigo-600 px-4 py-1.5 font-semibold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Save Event
