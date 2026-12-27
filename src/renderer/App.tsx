@@ -69,6 +69,7 @@ function MainWorkspaceApp(): React.ReactElement {
       api.onCalendarUpdated(() => {
         void useAppStore.getState().refreshEvents();
         void useAppStore.getState().refreshTodayEvents();
+        void useAppStore.getState().refreshM2Meta();
       }),
       api.onTrayAction((action) => {
         if (action === 'compose') useAppStore.getState().openComposer();
