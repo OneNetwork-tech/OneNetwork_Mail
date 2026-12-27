@@ -1,16 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import DOMPurify from 'dompurify';
 import {
+  Download,
   FileText,
   HelpCircle,
+  Lock,
   PenTool,
   Plane,
   Play,
   Plus,
+  RefreshCw,
   Save,
   Shield,
   Sparkles,
   Trash2,
+  Upload,
   X
 } from 'lucide-react';
 import type {
@@ -38,11 +42,18 @@ export function SettingsView(): React.ReactElement {
   const signatures = useAppStore((s) => s.signatures);
   const templates = useAppStore((s) => s.templates);
   const oooConfigs = useAppStore((s) => s.oooConfigs);
+  const appVersion = useAppStore((s) => s.appVersion);
+  const lastUpdateCheck = useAppStore((s) => s.lastUpdateCheck);
   const saveSignature = useAppStore((s) => s.saveSignature);
   const deleteSignature = useAppStore((s) => s.deleteSignature);
   const saveTemplate = useAppStore((s) => s.saveTemplate);
   const deleteTemplate = useAppStore((s) => s.deleteTemplate);
   const saveOooConfig = useAppStore((s) => s.saveOooConfig);
+  const setAppLockPin = useAppStore((s) => s.setAppLockPin);
+  const disableAppLockPin = useAppStore((s) => s.disableAppLockPin);
+  const lockApp = useAppStore((s) => s.lockApp);
+  const checkForUpdates = useAppStore((s) => s.checkForUpdates);
+  const bootstrap = useAppStore((s) => s.bootstrap);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const refreshThreads = useAppStore((s) => s.refreshThreads);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -110,6 +121,16 @@ export function SettingsView(): React.ReactElement {
   const [oooInternalOnly, setOooInternalOnly] = useState(false);
   const [oooStatusNote, setOooStatusNote] = useState<string | null>(null);
 
+  // App Lock, Backup & Updates state (Milestone 4)
+  const [newLockPin, setNewLockPin] = useState('');
+  const [disableLockPinInput, setDisableLockPinInput] = useState('');
+  const [lockIdleMinutes, setLockIdleMinutes] = useState(settings.appLockIdleMinutes ?? 15);
+  const [lockMessage, setLockMessage] = useState<string | null>(null);
+  const [backupPassword, setBackupPassword] = useState('');
+  const [backupMessage, setBackupMessage] = useState<string | null>(null);
+  const [updateFeedUrl, setUpdateFeedUrl] = useState(settings.updateFeedUrl ?? '');
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+
   useEffect(() => {
     setTheme(settings.theme);
     setDensity(settings.density);
@@ -134,6 +155,8 @@ export function SettingsView(): React.ReactElement {
     setAiProvider(settings.aiProvider ?? 'local');
     setAiModel(settings.aiModel ?? 'gemini-2.5-flash');
     setAiBaseUrl(settings.aiBaseUrl ?? '');
+    setLockIdleMinutes(settings.appLockIdleMinutes ?? 15);
+    setUpdateFeedUrl(settings.updateFeedUrl ?? '');
   }, [settings]);
 
   useEffect(() => {
@@ -185,7 +208,9 @@ export function SettingsView(): React.ReactElement {
       aiProvider,
       aiModel: aiModel.trim(),
       aiBaseUrl: aiBaseUrl.trim(),
-      aiApiKey: aiApiKey.trim() ? aiApiKey.trim() : undefined
+      aiApiKey: aiApiKey.trim() ? aiApiKey.trim() : undefined,
+      appLockIdleMinutes: Number(lockIdleMinutes),
+      updateFeedUrl: updateFeedUrl.trim()
     });
     setGoogleClientSecret('');
     setAiApiKey('');
@@ -1289,6 +1314,276 @@ export function SettingsView(): React.ReactElement {
               )}
             </div>
           </div>
+        </section>
+
+        {/* App Lock (PIN & Idle Auto-Lock) */}
+        <section className="space-y-4 rounded-2xl border p-5" style={{ backgroundColor: 'var(--bg-panel)' }}>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Lock className="h-4 w-4 text-indigo-400" />
+              <div>
+                <h2 className="text-sm font-semibold">App Lock (PIN &amp; Idle Timeout)</h2>
+                <p className="text-slate-400">
+                  Protect Meridian with a salted scrypt PIN on startup and after idle inactivity.
+                </p>
+              </div>
+            </div>
+            {settings.appLockEnabled && (
+              <button
+                type="button"
+                onClick={lockApp}
+                className="rounded-lg border px-3 py-1.5 font-medium text-indigo-300 hover:border-indigo-500/60"
+              >
+                Lock Now
+              </button>
+            )}
+          </div>
+
+          {!settings.appLockEnabled ? (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div>
+                <label htmlFor="new-lock-pin" className="mb-1 block font-medium text-slate-400">
+                  New App Lock PIN (4–32 chars)
+                </label>
+                <input
+                  id="new-lock-pin"
+                  aria-label="New App Lock PIN"
+                  type="password"
+                  value={newLockPin}
+                  onChange={(e) => setNewLockPin(e.target.value)}
+                  placeholder="Enter PIN..."
+                  className="h-9 w-full rounded-lg border px-3"
+                  style={{ backgroundColor: 'var(--bg-app)' }}
+                />
+              </div>
+              <div>
+                <label htmlFor="lock-idle-min" className="mb-1 block font-medium text-slate-400">
+                  Idle Auto-Lock (minutes)
+                </label>
+                <input
+                  id="lock-idle-min"
+                  type="number"
+                  min={1}
+                  max={240}
+                  value={lockIdleMinutes}
+                  onChange={(e) => setLockIdleMinutes(Number(e.target.value))}
+                  className="h-9 w-full rounded-lg border px-3"
+                  style={{ backgroundColor: 'var(--bg-app)' }}
+                />
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await setAppLockPin(newLockPin, lockIdleMinutes);
+                      setNewLockPin('');
+                      setLockMessage('App Lock enabled.');
+                    } catch (err) {
+                      setLockMessage(err instanceof Error ? err.message : String(err));
+                    }
+                  }}
+                  className="h-9 w-full rounded-lg bg-indigo-600 font-semibold text-white hover:bg-indigo-500"
+                >
+                  Enable App Lock
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div className="md:col-span-2">
+                <label htmlFor="disable-lock-pin" className="mb-1 block font-medium text-slate-400">
+                  Enter current PIN to disable App Lock
+                </label>
+                <input
+                  id="disable-lock-pin"
+                  aria-label="Current App Lock PIN"
+                  type="password"
+                  value={disableLockPinInput}
+                  onChange={(e) => setDisableLockPinInput(e.target.value)}
+                  placeholder="Current PIN..."
+                  className="h-9 w-full rounded-lg border px-3"
+                  style={{ backgroundColor: 'var(--bg-app)' }}
+                />
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await disableAppLockPin(disableLockPinInput);
+                      setDisableLockPinInput('');
+                      setLockMessage('App Lock disabled.');
+                    } catch (err) {
+                      setLockMessage(err instanceof Error ? err.message : String(err));
+                    }
+                  }}
+                  className="h-9 w-full rounded-lg border border-rose-500/40 bg-rose-500/10 font-semibold text-rose-300 hover:bg-rose-500/20"
+                >
+                  Disable App Lock
+                </button>
+              </div>
+            </div>
+          )}
+
+          {lockMessage && (
+            <div className="rounded-lg bg-indigo-500/10 px-3 py-2 text-indigo-300">
+              {lockMessage}
+            </div>
+          )}
+        </section>
+
+        {/* Encrypted Backup & Restore */}
+        <section className="space-y-4 rounded-2xl border p-5" style={{ backgroundColor: 'var(--bg-panel)' }}>
+          <div className="flex items-center gap-2">
+            <Shield className="h-4 w-4 text-emerald-400" />
+            <div>
+              <h2 className="text-sm font-semibold">Encrypted Workspace Backup &amp; Restore</h2>
+              <p className="text-slate-400">
+                Export or restore settings, labels, VIP contacts, signatures, /templates, rules, tasks, mirror rules, and OOO configs using AES-256-GCM encryption (OAuth/API secrets excluded).
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div>
+              <label htmlFor="backup-password" className="mb-1 block font-medium text-slate-400">
+                Backup Password (min 6 chars)
+              </label>
+              <input
+                id="backup-password"
+                aria-label="Backup password"
+                type="password"
+                value={backupPassword}
+                onChange={(e) => setBackupPassword(e.target.value)}
+                placeholder="Strong encryption passphrase"
+                className="h-9 w-full rounded-lg border px-3"
+                style={{ backgroundColor: 'var(--bg-app)' }}
+              />
+            </div>
+            <div className="flex items-end">
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!window.meridian?.exportEncryptedBackup) return;
+                  try {
+                    const res = await window.meridian.exportEncryptedBackup(backupPassword);
+                    if (!res.cancelled && res.savedPath) {
+                      setBackupMessage(`Encrypted backup saved to ${res.savedPath}`);
+                      pushToast({ tone: 'success', title: 'Encrypted backup exported' });
+                    }
+                  } catch (err) {
+                    setBackupMessage(err instanceof Error ? err.message : String(err));
+                  }
+                }}
+                className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 font-semibold text-white hover:bg-emerald-500"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export Encrypted Backup
+              </button>
+            </div>
+            <div className="flex items-end">
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!window.meridian?.restoreEncryptedBackup) return;
+                  try {
+                    const res = await window.meridian.restoreEncryptedBackup(backupPassword);
+                    if (!res.cancelled && res.ok) {
+                      await bootstrap();
+                      setBackupMessage(
+                        `Restored ${res.restoredCounts.labels} labels, ${res.restoredCounts.contacts} contacts, ${res.restoredCounts.tasks} tasks, ${res.restoredCounts.rules} rules.`
+                      );
+                      pushToast({ tone: 'success', title: 'Encrypted backup restored' });
+                    }
+                  } catch (err) {
+                    setBackupMessage(err instanceof Error ? err.message : String(err));
+                  }
+                }}
+                className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border font-semibold text-slate-200 hover:border-indigo-500/60"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Restore Encrypted Backup
+              </button>
+            </div>
+          </div>
+
+          {backupMessage && (
+            <div className="rounded-lg bg-emerald-500/10 px-3 py-2 text-emerald-300">
+              {backupMessage}
+            </div>
+          )}
+        </section>
+
+        {/* About & In-App Updates */}
+        <section className="space-y-4 rounded-2xl border p-5" style={{ backgroundColor: 'var(--bg-panel)' }}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold">About &amp; Updates — Meridian v{appVersion}</h2>
+              <p className="text-slate-400">
+                Check for new Meridian desktop releases or configure an HTTPS GitHub/JSON release feed.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={checkingUpdates}
+              onClick={async () => {
+                setCheckingUpdates(true);
+                try {
+                  await checkForUpdates();
+                } finally {
+                  setCheckingUpdates(false);
+                }
+              }}
+              className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-medium text-indigo-300 hover:border-indigo-500/60 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdates ? 'animate-spin' : ''}`} />
+              Check for Updates
+            </button>
+          </div>
+
+          <div>
+            <label htmlFor="update-feed-url" className="mb-1 block font-medium text-slate-400">
+              Release Feed URL (optional HTTPS JSON endpoint)
+            </label>
+            <input
+              id="update-feed-url"
+              aria-label="Update feed URL"
+              type="url"
+              value={updateFeedUrl}
+              onChange={(e) => setUpdateFeedUrl(e.target.value)}
+              placeholder="https://api.github.com/repos/owner/meridian/releases/latest"
+              className="h-9 w-full rounded-lg border px-3"
+              style={{ backgroundColor: 'var(--bg-app)' }}
+            />
+          </div>
+
+          {lastUpdateCheck && (
+            <div
+              className="rounded-xl border p-3 text-slate-300"
+              style={{ backgroundColor: 'var(--bg-app)' }}
+            >
+              <div className="font-semibold">
+                {lastUpdateCheck.error
+                  ? `Update check failed: ${lastUpdateCheck.error}`
+                  : lastUpdateCheck.updateAvailable
+                    ? `Update available: v${lastUpdateCheck.latestVersion} (current: v${lastUpdateCheck.currentVersion})`
+                    : `Meridian v${lastUpdateCheck.currentVersion} — You are up to date.`}
+              </div>
+              {lastUpdateCheck.releaseNotes && (
+                <p className="mt-1 text-slate-400">{lastUpdateCheck.releaseNotes}</p>
+              )}
+              {lastUpdateCheck.updateAvailable && lastUpdateCheck.releaseUrl && (
+                <button
+                  type="button"
+                  onClick={() => void window.meridian.openExternalUrl(lastUpdateCheck.releaseUrl!)}
+                  className="mt-2 rounded-lg bg-indigo-600 px-3 py-1 font-semibold text-white hover:bg-indigo-500"
+                >
+                  Download Update
+                </button>
+              )}
+            </div>
+          )}
         </section>
       </form>
     </div>
