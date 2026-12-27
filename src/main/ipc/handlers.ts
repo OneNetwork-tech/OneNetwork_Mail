@@ -6,6 +6,8 @@ import { IPC_CHANNELS, type MessageFlagPatch } from '../../shared/ipc';
 import type {
   Account,
   AccountInput,
+  BusyMirrorRuleInput,
+  CalendarEvent,
   ContactInput,
   EmailSignatureInput,
   EmailTemplateInput,
@@ -18,11 +20,14 @@ import type {
   SaveDraftInput,
   SaveEventInput,
   SendMailInput,
+  TaskInput,
+  TaskItem,
   ThreadListQuery,
   UndoSendQueuedEvent,
   UpdateSettingsInput
 } from '../../shared/types';
 import { type AccountsRepo, redactAccountForIpc } from '../db/accountsRepo';
+import type { BusyMirrorRepo } from '../db/busyMirrorRepo';
 import type { CalendarsRepo } from '../db/calendarsRepo';
 import type { ContactsRepo } from '../db/contactsRepo';
 import type { FollowUpsRepo } from '../db/followUpsRepo';
@@ -33,6 +38,7 @@ import type { RulesRepo } from '../db/rulesRepo';
 import type { ScheduledSendRepo } from '../db/scheduledSendRepo';
 import type { SettingsRepo } from '../db/settingsRepo';
 import type { SignaturesTemplatesRepo } from '../db/signaturesTemplatesRepo';
+import type { TasksRepo } from '../db/tasksRepo';
 import type { PopoutDraftStore } from './popoutStore';
 import {
   draftReplyAssistant,
@@ -40,7 +46,9 @@ import {
   summarizeThreadAssistant,
   type AiRuntimeConfig
 } from '../domain/aiAssistant';
+import { deleteFutureMirrorsForRule, reconcileBusyMirrors } from '../domain/busyMirror';
 import { detectConflicts } from '../domain/conflictDetector';
+import { planFocusTimeBlocks } from '../domain/focusTime';
 import { findFreeSlots, formatFreeSlotsText } from '../domain/freeSlots';
 import { exportEventsToIcs, parseIcsEvents } from '../domain/icsService';
 import { expandEventsInRange } from '../domain/recurrence';
@@ -66,6 +74,8 @@ export interface IpcDependencies {
   followUpsRepo: FollowUpsRepo;
   labelsRepo: LabelsRepo;
   contactsRepo: ContactsRepo;
+  tasksRepo: TasksRepo;
+  mirrorRepo: BusyMirrorRepo;
   popoutDraftStore: PopoutDraftStore;
   settingsRepo: SettingsRepo;
   credentialStore: CredentialStore;
@@ -234,6 +244,273 @@ export async function dispatchSendMail(
   return { messageId };
 }
 
+export function scheduleTaskOnCalendarSlot(
+  deps: Pick<
+    IpcDependencies,
+    'accountsRepo' | 'calendarsRepo' | 'tasksRepo' | 'mirrorRepo' | 'outboxRepo'
+  >,
+  taskId: string,
+  calendarId: string,
+  startIso: string
+): { task: TaskItem; event: CalendarEvent; hasRemoteMutations: boolean } {
+  const task = deps.tasksRepo.getTask(taskId);
+  if (!task) throw new Error('Task not found');
+
+  const allCals = deps.calendarsRepo.listCalendars();
+  const targetCal =
+    (calendarId ? deps.calendarsRepo.getCalendar(calendarId) : null) ??
+    allCals.find((c) => !c.readOnly && c.isPrimary) ??
+    allCals.find((c) => !c.readOnly) ??
+    null;
+
+  if (!targetCal) {
+    throw new Error('No writable calendar available to schedule task');
+  }
+  if (targetCal.readOnly) {
+    throw new Error('Cannot schedule a task on a read-only calendar');
+  }
+
+  const startMs = new Date(startIso).getTime();
+  if (Number.isNaN(startMs)) {
+    throw new Error('Invalid start time');
+  }
+  const endIso = new Date(startMs + Math.max(15, task.durationMinutes) * 60_000).toISOString();
+
+  let hasRemoteMutations = false;
+  let savedEvent: CalendarEvent;
+
+  const existingLinked = task.scheduledEventId
+    ? deps.calendarsRepo.getEvent(task.scheduledEventId)
+    : null;
+
+  if (existingLinked && !existingLinked.mirrorRuleId && existingLinked.calendarId === targetCal.id) {
+    savedEvent = deps.calendarsRepo.saveEventInput({
+      id: existingLinked.id,
+      accountId: targetCal.accountId,
+      calendarId: targetCal.id,
+      title: existingLinked.title || task.title,
+      description: existingLinked.description || task.notes,
+      location: existingLinked.location,
+      meetingUrl: existingLinked.meetingUrl,
+      startAt: startIso,
+      endAt: endIso,
+      isAllDay: false,
+      timezone: existingLinked.timezone,
+      rrule: existingLinked.rrule,
+      status: existingLinked.status,
+      rsvpStatus: existingLinked.rsvpStatus,
+      attendees: existingLinked.attendees,
+      reminderMinutes: existingLinked.reminderMinutes,
+      sourceMessageId: existingLinked.sourceMessageId ?? task.sourceMessageId
+    });
+  } else {
+    if (existingLinked && !existingLinked.mirrorRuleId) {
+      const oldCal = deps.calendarsRepo.getCalendar(existingLinked.calendarId);
+      const oldAcc = deps.accountsRepo.getAccount(existingLinked.accountId);
+      deps.calendarsRepo.deleteEvent(existingLinked.id);
+      if (
+        oldAcc &&
+        oldAcc.providerType !== 'demo' &&
+        oldAcc.providerType !== 'ics_feed' &&
+        existingLinked.remoteUid &&
+        !existingLinked.remoteUid.endsWith('@local')
+      ) {
+        deps.outboxRepo.enqueue({
+          accountId: oldAcc.id,
+          entityType: 'event',
+          action: 'delete_event',
+          payload: {
+            remoteUid: existingLinked.remoteUid,
+            calendarRemoteId: oldCal?.remoteId ?? ''
+          }
+        });
+        hasRemoteMutations = true;
+      }
+    }
+
+    savedEvent = deps.calendarsRepo.saveEventInput({
+      accountId: targetCal.accountId,
+      calendarId: targetCal.id,
+      title: task.title,
+      description: task.notes,
+      startAt: startIso,
+      endAt: endIso,
+      isAllDay: false,
+      reminderMinutes: 10,
+      sourceMessageId: task.sourceMessageId
+    });
+  }
+
+  const targetAcc = deps.accountsRepo.getAccount(targetCal.accountId);
+  if (targetAcc && targetAcc.providerType !== 'demo' && targetAcc.providerType !== 'ics_feed') {
+    deps.outboxRepo.enqueue({
+      accountId: targetAcc.id,
+      entityType: 'event',
+      action: 'upsert_event',
+      payload: {
+        eventId: savedEvent.id,
+        title: savedEvent.title,
+        startAt: savedEvent.startAt,
+        endAt: savedEvent.endAt
+      }
+    });
+    hasRemoteMutations = true;
+  }
+
+  const updatedTask = deps.tasksRepo.linkScheduledEvent(task.id, savedEvent.id) ?? task;
+
+  const mirrorRes = reconcileBusyMirrors({
+    calendarsRepo: deps.calendarsRepo,
+    mirrorRepo: deps.mirrorRepo,
+    accountsRepo: deps.accountsRepo,
+    outboxRepo: deps.outboxRepo
+  });
+  if (mirrorRes.hasRemoteMutations) hasRemoteMutations = true;
+
+  return { task: updatedTask, event: savedEvent, hasRemoteMutations };
+}
+
+export function scheduleFocusTimeBlocks(
+  deps: Pick<
+    IpcDependencies,
+    'accountsRepo' | 'calendarsRepo' | 'settingsRepo' | 'mirrorRepo' | 'outboxRepo'
+  >,
+  options?: { days?: number; nowIso?: string }
+): { scheduled: number; hasRemoteMutations: boolean } {
+  const settings = deps.settingsRepo.getSettings();
+  const allCals = deps.calendarsRepo.listCalendars();
+  const configuredCal = settings.focusTimeCalendarId
+    ? deps.calendarsRepo.getCalendar(settings.focusTimeCalendarId)
+    : null;
+  const targetCal =
+    (configuredCal && !configuredCal.readOnly ? configuredCal : null) ??
+    allCals.find((c) => !c.readOnly && c.isPrimary) ??
+    allCals.find((c) => !c.readOnly) ??
+    null;
+
+  if (!targetCal) {
+    return { scheduled: 0, hasRemoteMutations: false };
+  }
+
+  const nowIso = options?.nowIso ?? new Date().toISOString();
+  const nowDate = new Date(nowIso);
+  const start = new Date(nowDate);
+  start.setHours(0, 0, 0, 0);
+  const days = options?.days ?? 7;
+  const end = new Date(start);
+  end.setDate(start.getDate() + days + 2);
+  end.setHours(23, 59, 59, 999);
+
+  const candidates = deps.calendarsRepo.listCandidateEventsForWindow(
+    start.toISOString(),
+    end.toISOString(),
+    { visibleOnly: true }
+  );
+  const expanded = expandEventsInRange(candidates, start.toISOString(), end.toISOString(), {
+    getCalendarMeta: () => ({ calendarColor: targetCal.color, calendarName: targetCal.name, accountName: '' })
+  });
+
+  const blocks = planFocusTimeBlocks(expanded, {
+    startDate: start,
+    nowIso,
+    days,
+    dailyMinutes: settings.focusTimeDailyMinutes ?? 120,
+    workStartHour: settings.focusTimeStartHour ?? 9,
+    workEndHour: settings.focusTimeEndHour ?? 12
+  });
+
+  const targetAcc = deps.accountsRepo.getAccount(targetCal.accountId);
+  let hasRemoteMutations = false;
+
+  for (const block of blocks) {
+    const saved = deps.calendarsRepo.saveEventInput({
+      accountId: targetCal.accountId,
+      calendarId: targetCal.id,
+      title: 'Focus Time',
+      description: 'Protected deep-work block scheduled by Meridian.',
+      location: 'Focus Block',
+      startAt: block.startAt,
+      endAt: block.endAt,
+      isAllDay: false,
+      reminderMinutes: 5
+    });
+    if (targetAcc && targetAcc.providerType !== 'demo' && targetAcc.providerType !== 'ics_feed') {
+      deps.outboxRepo.enqueue({
+        accountId: targetAcc.id,
+        entityType: 'event',
+        action: 'upsert_event',
+        payload: {
+          eventId: saved.id,
+          title: saved.title,
+          startAt: saved.startAt,
+          endAt: saved.endAt
+        }
+      });
+      hasRemoteMutations = true;
+    }
+  }
+
+  if (blocks.length > 0) {
+    const mirrorRes = reconcileBusyMirrors({
+      calendarsRepo: deps.calendarsRepo,
+      mirrorRepo: deps.mirrorRepo,
+      accountsRepo: deps.accountsRepo,
+      outboxRepo: deps.outboxRepo
+    });
+    if (mirrorRes.hasRemoteMutations) hasRemoteMutations = true;
+  }
+
+  return { scheduled: blocks.length, hasRemoteMutations };
+}
+
+export function deleteMirrorRuleWithCleanup(
+  deps: Pick<IpcDependencies, 'accountsRepo' | 'calendarsRepo' | 'mirrorRepo' | 'outboxRepo'>,
+  ruleId: string,
+  nowIso = new Date().toISOString()
+): { deleted: number; hasRemoteMutations: boolean } {
+  const cleanup = deleteFutureMirrorsForRule(
+    {
+      calendarsRepo: deps.calendarsRepo,
+      mirrorRepo: deps.mirrorRepo,
+      accountsRepo: deps.accountsRepo,
+      outboxRepo: deps.outboxRepo
+    },
+    ruleId,
+    nowIso
+  );
+  deps.mirrorRepo.deleteRule(ruleId);
+  return cleanup;
+}
+
+export function deleteAccountWithMirrorCleanup(
+  deps: Pick<IpcDependencies, 'accountsRepo' | 'calendarsRepo' | 'mirrorRepo' | 'outboxRepo'>,
+  accountId: string,
+  nowIso = new Date().toISOString()
+): { hasRemoteMutations: boolean } {
+  const accountCals = new Set(deps.calendarsRepo.listCalendars(accountId).map((c) => c.id));
+  const rules = deps.mirrorRepo.listRules();
+  let hasRemoteMutations = false;
+
+  for (const rule of rules) {
+    if (accountCals.has(rule.sourceCalendarId) && !accountCals.has(rule.targetCalendarId)) {
+      const cleanup = deleteFutureMirrorsForRule(
+        {
+          calendarsRepo: deps.calendarsRepo,
+          mirrorRepo: deps.mirrorRepo,
+          accountsRepo: deps.accountsRepo,
+          outboxRepo: deps.outboxRepo
+        },
+        rule.id,
+        nowIso
+      );
+      if (cleanup.hasRemoteMutations) hasRemoteMutations = true;
+    }
+  }
+
+  deps.accountsRepo.deleteAccount(accountId);
+  return { hasRemoteMutations };
+}
+
 export function registerIpcHandlers(deps: IpcDependencies): void {
   const getAiConfig = (): AiRuntimeConfig => {
     const settings = deps.settingsRepo.getSettings();
@@ -297,7 +574,10 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   });
 
   ipcMain.handle(IPC_CHANNELS.ACCOUNTS_DELETE, (_e, accountId: string) => {
-    deps.accountsRepo.deleteAccount(accountId);
+    const res = deleteAccountWithMirrorCleanup(deps, accountId);
+    if (res.hasRemoteMutations) {
+      void deps.syncManager.processOutbox();
+    }
     deps.syncManager.refreshIdleWatchers();
     deps.notifyMailUpdated();
     deps.notifyCalendarUpdated();
@@ -728,6 +1008,16 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
       }
     }
 
+    const mirrorRes = reconcileBusyMirrors({
+      calendarsRepo: deps.calendarsRepo,
+      mirrorRepo: deps.mirrorRepo,
+      accountsRepo: deps.accountsRepo,
+      outboxRepo: deps.outboxRepo
+    });
+    if (mirrorRes.hasRemoteMutations) {
+      void deps.syncManager.processOutbox();
+    }
+
     deps.notifyMailUpdated();
     deps.notifyCalendarUpdated();
     return { eventId };
@@ -850,8 +1140,19 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   );
 
   ipcMain.handle(IPC_CHANNELS.CALENDAR_SAVE_EVENT, (_e, input: SaveEventInput) => {
+    if (input.id) {
+      const existing = deps.calendarsRepo.getEvent(input.id);
+      if (existing?.mirrorRuleId) {
+        throw new Error('Mirrored Busy events are managed automatically by Privacy Shield.');
+      }
+    }
+    const targetCal = deps.calendarsRepo.getCalendar(input.calendarId);
+    if (targetCal?.readOnly) {
+      throw new Error('Cannot save an event on a read-only calendar.');
+    }
     const saved = deps.calendarsRepo.saveEventInput(input);
     const acc = deps.accountsRepo.getAccount(saved.accountId);
+    let shouldFlush = false;
     if (acc && acc.providerType !== 'demo' && acc.providerType !== 'ics_feed') {
       deps.outboxRepo.enqueue({
         accountId: acc.id,
@@ -859,6 +1160,15 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
         action: 'upsert_event',
         payload: { eventId: saved.id, title: saved.title, startAt: saved.startAt, endAt: saved.endAt }
       });
+      shouldFlush = true;
+    }
+    const mirrorRes = reconcileBusyMirrors({
+      calendarsRepo: deps.calendarsRepo,
+      mirrorRepo: deps.mirrorRepo,
+      accountsRepo: deps.accountsRepo,
+      outboxRepo: deps.outboxRepo
+    });
+    if (shouldFlush || mirrorRes.hasRemoteMutations) {
       void deps.syncManager.processOutbox();
     }
     deps.notifyCalendarUpdated();
@@ -871,6 +1181,7 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
       const cal = deps.calendarsRepo.getCalendar(existing.calendarId);
       const acc = deps.accountsRepo.getAccount(existing.accountId);
       deps.calendarsRepo.deleteEvent(eventId);
+      let shouldFlush = false;
       if (acc && acc.providerType !== 'demo' && acc.providerType !== 'ics_feed' && existing.remoteUid) {
         deps.outboxRepo.enqueue({
           accountId: acc.id,
@@ -881,6 +1192,15 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
             calendarRemoteId: cal?.remoteId ?? ''
           }
         });
+        shouldFlush = true;
+      }
+      const mirrorRes = reconcileBusyMirrors({
+        calendarsRepo: deps.calendarsRepo,
+        mirrorRepo: deps.mirrorRepo,
+        accountsRepo: deps.accountsRepo,
+        outboxRepo: deps.outboxRepo
+      });
+      if (shouldFlush || mirrorRes.hasRemoteMutations) {
         void deps.syncManager.processOutbox();
       }
       deps.notifyCalendarUpdated();
@@ -895,6 +1215,13 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
         originalStartIso,
         override
       );
+      const mirrorRes = reconcileBusyMirrors({
+        calendarsRepo: deps.calendarsRepo,
+        mirrorRepo: deps.mirrorRepo,
+        accountsRepo: deps.accountsRepo,
+        outboxRepo: deps.outboxRepo
+      });
+      if (mirrorRes.hasRemoteMutations) void deps.syncManager.processOutbox();
       deps.notifyCalendarUpdated();
       return saved;
     }
@@ -904,6 +1231,13 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     IPC_CHANNELS.CALENDAR_DELETE_OCCURRENCE,
     (_e, masterEventId: string, occurrenceStartIso: string) => {
       deps.calendarsRepo.addExdate(masterEventId, occurrenceStartIso);
+      const mirrorRes = reconcileBusyMirrors({
+        calendarsRepo: deps.calendarsRepo,
+        mirrorRepo: deps.mirrorRepo,
+        accountsRepo: deps.accountsRepo,
+        outboxRepo: deps.outboxRepo
+      });
+      if (mirrorRes.hasRemoteMutations) void deps.syncManager.processOutbox();
       deps.notifyCalendarUpdated();
     }
   );
@@ -995,12 +1329,98 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
         }
       }
       if (parsed.length > 0) {
+        reconcileBusyMirrors({
+          calendarsRepo: deps.calendarsRepo,
+          mirrorRepo: deps.mirrorRepo,
+          accountsRepo: deps.accountsRepo,
+          outboxRepo: deps.outboxRepo
+        });
         void deps.syncManager.processOutbox();
         deps.notifyCalendarUpdated();
       }
       return { imported: parsed.length };
     }
   );
+
+  ipcMain.handle(IPC_CHANNELS.CALENDAR_SCHEDULE_FOCUS_TIME, (_e, options?: { days?: number }) => {
+    const res = scheduleFocusTimeBlocks(deps, options);
+    if (res.hasRemoteMutations) {
+      void deps.syncManager.processOutbox();
+    }
+    if (res.scheduled > 0) {
+      deps.notifyCalendarUpdated();
+    }
+    return { scheduled: res.scheduled };
+  });
+
+  // Tasks
+  ipcMain.handle(IPC_CHANNELS.TASKS_LIST, (_e, filter?: { status?: 'todo' | 'done' | 'all' }) =>
+    deps.tasksRepo.listTasks(filter)
+  );
+  ipcMain.handle(IPC_CHANNELS.TASKS_SAVE, (_e, input: TaskInput) => {
+    const saved = deps.tasksRepo.upsertTask(input);
+    deps.notifyCalendarUpdated();
+    return saved;
+  });
+  ipcMain.handle(IPC_CHANNELS.TASKS_TOGGLE, (_e, taskId: string) => {
+    const toggled = deps.tasksRepo.toggleTaskStatus(taskId);
+    deps.notifyCalendarUpdated();
+    return toggled;
+  });
+  ipcMain.handle(IPC_CHANNELS.TASKS_DELETE, (_e, taskId: string) => {
+    deps.tasksRepo.deleteTask(taskId);
+    deps.notifyCalendarUpdated();
+  });
+  ipcMain.handle(
+    IPC_CHANNELS.TASKS_SCHEDULE_ON_SLOT,
+    (_e, taskId: string, calendarId: string, startIso: string) => {
+      const res = scheduleTaskOnCalendarSlot(deps, taskId, calendarId, startIso);
+      if (res.hasRemoteMutations) {
+        void deps.syncManager.processOutbox();
+      }
+      deps.notifyCalendarUpdated();
+      return { task: res.task, event: res.event };
+    }
+  );
+
+  // Busy Mirror Rules (Privacy Shield)
+  ipcMain.handle(IPC_CHANNELS.MIRROR_RULES_LIST, () => deps.mirrorRepo.listRules());
+  ipcMain.handle(IPC_CHANNELS.MIRROR_RULES_SAVE, (_e, input: BusyMirrorRuleInput) => {
+    const saved = deps.mirrorRepo.upsertRule(input);
+    const mirrorRes = reconcileBusyMirrors({
+      calendarsRepo: deps.calendarsRepo,
+      mirrorRepo: deps.mirrorRepo,
+      accountsRepo: deps.accountsRepo,
+      outboxRepo: deps.outboxRepo
+    });
+    if (mirrorRes.hasRemoteMutations) {
+      void deps.syncManager.processOutbox();
+    }
+    deps.notifyCalendarUpdated();
+    return saved;
+  });
+  ipcMain.handle(IPC_CHANNELS.MIRROR_RULES_DELETE, (_e, ruleId: string) => {
+    const cleanup = deleteMirrorRuleWithCleanup(deps, ruleId);
+    if (cleanup.hasRemoteMutations) {
+      void deps.syncManager.processOutbox();
+    }
+    deps.notifyCalendarUpdated();
+  });
+  ipcMain.handle(IPC_CHANNELS.MIRROR_SYNC_NOW, () => {
+    const res = reconcileBusyMirrors({
+      calendarsRepo: deps.calendarsRepo,
+      mirrorRepo: deps.mirrorRepo,
+      accountsRepo: deps.accountsRepo,
+      outboxRepo: deps.outboxRepo
+    });
+    if (res.hasRemoteMutations) {
+      void deps.syncManager.processOutbox();
+    }
+    if (res.created > 0 || res.updated > 0 || res.deleted > 0) {
+      deps.notifyCalendarUpdated();
+    }
+    return { created: res.created, updated: res.updated, deleted: res.deleted };
+  });
 
   ipcMain.handle(IPC_CHANNELS.CALENDAR_EXPORT_ICS, async (_e, calendarId?: string) => {
     const events = deps.calendarsRepo.listAllEvents(calendarId);

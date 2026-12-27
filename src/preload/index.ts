@@ -106,9 +106,23 @@ const api: MeridianApi = {
   findFreeSlots: (options) => ipcRenderer.invoke(IPC_CHANNELS.CALENDAR_FREE_SLOTS, options),
   getMeetingPrep: (attendeeEmails) =>
     ipcRenderer.invoke(IPC_CHANNELS.CALENDAR_MEETING_PREP, attendeeEmails),
+  scheduleFocusTime: (options) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CALENDAR_SCHEDULE_FOCUS_TIME, options),
   importIcs: (accountId, calendarId, icsText) =>
     ipcRenderer.invoke(IPC_CHANNELS.CALENDAR_IMPORT_ICS, accountId, calendarId, icsText),
   exportIcs: (calendarId) => ipcRenderer.invoke(IPC_CHANNELS.CALENDAR_EXPORT_ICS, calendarId),
+
+  listTasks: (filter) => ipcRenderer.invoke(IPC_CHANNELS.TASKS_LIST, filter),
+  saveTask: (input) => ipcRenderer.invoke(IPC_CHANNELS.TASKS_SAVE, input),
+  toggleTask: (taskId) => ipcRenderer.invoke(IPC_CHANNELS.TASKS_TOGGLE, taskId),
+  deleteTask: (taskId) => ipcRenderer.invoke(IPC_CHANNELS.TASKS_DELETE, taskId),
+  scheduleTaskOnSlot: (taskId, calendarId, startIso) =>
+    ipcRenderer.invoke(IPC_CHANNELS.TASKS_SCHEDULE_ON_SLOT, taskId, calendarId, startIso),
+
+  listMirrorRules: () => ipcRenderer.invoke(IPC_CHANNELS.MIRROR_RULES_LIST),
+  saveMirrorRule: (input) => ipcRenderer.invoke(IPC_CHANNELS.MIRROR_RULES_SAVE, input),
+  deleteMirrorRule: (ruleId) => ipcRenderer.invoke(IPC_CHANNELS.MIRROR_RULES_DELETE, ruleId),
+  syncBusyMirrors: () => ipcRenderer.invoke(IPC_CHANNELS.MIRROR_SYNC_NOW),
 
   summarizeThread: (threadId) => ipcRenderer.invoke(IPC_CHANNELS.AI_SUMMARIZE_THREAD, threadId),
   draftReply: (threadId, tone) => ipcRenderer.invoke(IPC_CHANNELS.AI_DRAFT_REPLY, threadId, tone),

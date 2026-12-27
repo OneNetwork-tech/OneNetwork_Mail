@@ -6,6 +6,7 @@ import type { Account, PopoutRequest } from '../shared/types';
 import { openDatabase } from './db/database';
 import { runMigrations } from './db/migrations';
 import { AccountsRepo } from './db/accountsRepo';
+import { BusyMirrorRepo } from './db/busyMirrorRepo';
 import { MessagesRepo } from './db/messagesRepo';
 import { CalendarsRepo } from './db/calendarsRepo';
 import { OutboxRepo } from './db/outboxRepo';
@@ -15,6 +16,7 @@ import { SignaturesTemplatesRepo } from './db/signaturesTemplatesRepo';
 import { FollowUpsRepo } from './db/followUpsRepo';
 import { LabelsRepo } from './db/labelsRepo';
 import { ContactsRepo } from './db/contactsRepo';
+import { TasksRepo } from './db/tasksRepo';
 import { SettingsRepo } from './db/settingsRepo';
 import { PopoutDraftStore } from './ipc/popoutStore';
 import { CredentialStore } from './security/credentialStore';
@@ -186,6 +188,8 @@ if (!gotSingleInstanceLock) {
     const followUpsRepo = new FollowUpsRepo(db);
     const labelsRepo = new LabelsRepo(db);
     const contactsRepo = new ContactsRepo(db);
+    const tasksRepo = new TasksRepo(db);
+    const mirrorRepo = new BusyMirrorRepo(db);
     const popoutDraftStore = new PopoutDraftStore();
     const settingsRepo = new SettingsRepo(db, credentialStore);
 
@@ -240,6 +244,7 @@ if (!gotSingleInstanceLock) {
       rulesRepo,
       scheduledSendRepo,
       followUpsRepo,
+      mirrorRepo,
       settingsRepo,
       credentialStore,
       resolveAdapter,
@@ -292,6 +297,8 @@ if (!gotSingleInstanceLock) {
       followUpsRepo,
       labelsRepo,
       contactsRepo,
+      tasksRepo,
+      mirrorRepo,
       popoutDraftStore,
       settingsRepo,
       credentialStore,

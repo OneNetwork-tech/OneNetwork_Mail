@@ -6,6 +6,7 @@ import type {
   SyncStatusEvent
 } from '../../shared/types';
 import type { AccountsRepo } from '../db/accountsRepo';
+import type { BusyMirrorRepo } from '../db/busyMirrorRepo';
 import type { CalendarsRepo } from '../db/calendarsRepo';
 import type { MessagesRepo } from '../db/messagesRepo';
 import type { OutboxRepo } from '../db/outboxRepo';
@@ -13,6 +14,7 @@ import type { RulesRepo } from '../db/rulesRepo';
 import type { ScheduledSendRepo } from '../db/scheduledSendRepo';
 import type { FollowUpsRepo } from '../db/followUpsRepo';
 import type { SettingsRepo } from '../db/settingsRepo';
+import { reconcileBusyMirrors } from '../domain/busyMirror';
 import { expandEventsInRange } from '../domain/recurrence';
 import { evaluateRulesForMessage } from '../domain/rulesEngine';
 import type { CredentialStore } from '../security/credentialStore';
@@ -32,6 +34,7 @@ export interface SyncManagerDeps {
   rulesRepo?: RulesRepo;
   scheduledSendRepo?: ScheduledSendRepo;
   followUpsRepo?: FollowUpsRepo;
+  mirrorRepo?: BusyMirrorRepo;
   credentialStore?: CredentialStore;
   resolveAdapter: (account: Account) => ProviderAdapter | null;
   onSendScheduledMail?: (payload: SendMailInput) => Promise<void>;
@@ -283,6 +286,20 @@ export class SyncManager {
       if (account.capabilities.calendar && adapter.syncCalendar) {
         const res = await adapter.syncCalendar(ctx);
         if (res.added > 0 || (res.updated ?? 0) > 0) calChanged = true;
+        if (this.deps.mirrorRepo) {
+          const mirrorRes = reconcileBusyMirrors({
+            calendarsRepo: this.deps.calendarsRepo,
+            mirrorRepo: this.deps.mirrorRepo,
+            accountsRepo: this.deps.accountsRepo,
+            outboxRepo: this.deps.outboxRepo
+          });
+          if (mirrorRes.created > 0 || mirrorRes.updated > 0 || mirrorRes.deleted > 0) {
+            calChanged = true;
+          }
+          if (mirrorRes.hasRemoteMutations) {
+            await this.processOutbox();
+          }
+        }
       }
 
       const now = new Date().toISOString();
