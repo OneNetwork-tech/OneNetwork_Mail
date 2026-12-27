@@ -74,7 +74,7 @@ describe('Meridian 2.0 M1 Task 5: People & VIPs, ThreadReader Labels/Follow-Up B
         to: 'elena@northstar.io',
         subject: 'Unsaved Popout Work',
         bodyText: 'Important notes',
-        mode: 'new'
+        mode: 'new' as const
       }))
     });
     await useAppStore.getState().bootstrap();
