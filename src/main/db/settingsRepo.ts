@@ -25,11 +25,15 @@ const DEFAULT_SETTINGS: AppSettings = {
   focusTimeDailyMinutes: 120,
   focusTimeStartHour: 9,
   focusTimeEndHour: 12,
-  openBriefingOnStartup: false
+  openBriefingOnStartup: false,
+  appLockEnabled: false,
+  appLockIdleMinutes: 15,
+  updateFeedUrl: ''
 };
 
 const GOOGLE_SECRET_KEY = 'googleClientSecretRef';
 const AI_KEY_SECRET_KEY = 'aiApiKeyRef';
+const APP_LOCK_PIN_HASH_KEY = 'appLockPinHash';
 
 export class SettingsRepo {
   constructor(
@@ -61,6 +65,7 @@ export class SettingsRepo {
     const result: AppSettings = { ...DEFAULT_SETTINGS };
     let hasGoogleSecret = false;
     let hasAiKey = false;
+    let hasPinHash = false;
 
     for (const row of rows) {
       if (row.key === GOOGLE_SECRET_KEY) {
@@ -73,10 +78,16 @@ export class SettingsRepo {
         hasAiKey = Boolean(val);
         continue;
       }
+      if (row.key === APP_LOCK_PIN_HASH_KEY) {
+        const val = JSON.parse(row.value_json) as string | null;
+        hasPinHash = Boolean(val);
+        continue;
+      }
       if (
         row.key in DEFAULT_SETTINGS &&
         row.key !== 'googleClientSecretConfigured' &&
-        row.key !== 'aiApiKeyConfigured'
+        row.key !== 'aiApiKeyConfigured' &&
+        row.key !== 'appLockEnabled'
       ) {
         (result as unknown as Record<string, unknown>)[row.key] = JSON.parse(row.value_json);
       }
@@ -84,6 +95,7 @@ export class SettingsRepo {
 
     result.googleClientSecretConfigured = hasGoogleSecret;
     result.aiApiKeyConfigured = hasAiKey;
+    result.appLockEnabled = hasPinHash;
     return result;
   }
 
@@ -107,13 +119,28 @@ export class SettingsRepo {
       if (
         key in DEFAULT_SETTINGS &&
         key !== 'googleClientSecretConfigured' &&
-        key !== 'aiApiKeyConfigured'
+        key !== 'aiApiKeyConfigured' &&
+        key !== 'appLockEnabled'
       ) {
         this.setRaw(key, value);
       }
     }
 
     return this.getSettings();
+  }
+
+  getAppLockPinHash(): string | null {
+    const raw = this.getRaw(APP_LOCK_PIN_HASH_KEY);
+    if (!raw) return null;
+    try {
+      return (JSON.parse(raw) as string | null) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  setAppLockPinHash(hash: string | null): void {
+    this.setRaw(APP_LOCK_PIN_HASH_KEY, hash);
   }
 
   getAiApiKey(): string | null {
