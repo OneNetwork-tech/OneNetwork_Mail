@@ -43,7 +43,7 @@ export interface ThreadReaderProps {
 export function ThreadReader({ isPopout = false, onClosePopout }: ThreadReaderProps = {}): React.ReactElement {
   const activeMessages = useAppStore((s) => s.activeMessages);
   const activeThreadId = useAppStore((s) => s.activeThreadId);
-  const threads = useAppStore((s) => s.threads);
+  const activeThreadLabels = useAppStore((s) => s.activeThreadLabels);
   const labels = useAppStore((s) => s.labels);
   const followUps = useAppStore((s) => s.followUps);
   const accounts = useAppStore((s) => s.accounts);
@@ -98,8 +98,7 @@ export function ThreadReader({ isPopout = false, onClosePopout }: ThreadReaderPr
     activeMessages.find((m) => m.blockedRemoteCount > 0)?.fromEmail ?? latest.fromEmail;
   const unsubscribeMsg = activeMessages.find((m) => Boolean(m.listUnsubscribeUrl));
   const currentSummary = aiSummaryThreadId === activeThreadId ? aiSummary : null;
-  const activeThreadSummary = threads.find((t) => t.threadId === activeThreadId);
-  const threadLabels = activeThreadSummary?.labels ?? [];
+  const threadLabels = activeThreadLabels;
   const activeFollowUp = followUps.find(
     (f) => f.threadId === activeThreadId && (f.status === 'due' || f.status === 'pending')
   );

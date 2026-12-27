@@ -107,7 +107,9 @@ export class ScheduledSendRepo {
 
   cancel(id: string): boolean {
     const res = this.db
-      .prepare("UPDATE scheduled_sends SET status = 'cancelled' WHERE id = ? AND status = 'pending'")
+      .prepare(
+        "UPDATE scheduled_sends SET status = 'cancelled' WHERE id = ? AND status IN ('pending', 'failed')"
+      )
       .run(id);
     return Number(res.changes) > 0;
   }

@@ -390,12 +390,11 @@ export class MessagesRepo {
         }
         break;
       case 'label':
-        if (query.labelId) {
-          conditions.push(
-            'm.is_trashed = 0 AND EXISTS (SELECT 1 FROM thread_labels tl WHERE tl.thread_id = m.thread_id AND tl.label_id = ?)'
-          );
-          params.push(query.labelId);
-        }
+        if (!query.labelId) return [];
+        conditions.push(
+          'm.is_trashed = 0 AND EXISTS (SELECT 1 FROM thread_labels tl WHERE tl.thread_id = m.thread_id AND tl.label_id = ?)'
+        );
+        params.push(query.labelId);
         break;
     }
 

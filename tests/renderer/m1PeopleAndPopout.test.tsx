@@ -89,9 +89,12 @@ describe('Meridian 2.0 M1 Task 5: People & VIPs, ThreadReader Labels/Follow-Up B
       );
     });
 
-    // Closing pop-out with unsaved content auto-flushes local draft before closing window
+    // Closing pop-out with unsaved content auto-flushes local draft EXACTLY ONCE before closing window (Critical #2)
     await user.click(screen.getByRole('button', { name: /close window/i }));
+    // Simulate OS beforeunload firing during windowClose
+    window.dispatchEvent(new Event('beforeunload'));
     await waitFor(() => {
+      expect(api.saveDraft).toHaveBeenCalledTimes(1);
       expect(api.saveDraft).toHaveBeenCalledWith(
         expect.objectContaining({ subject: 'Unsaved Popout Work', bodyText: 'Important notes' })
       );
@@ -99,17 +102,89 @@ describe('Meridian 2.0 M1 Task 5: People & VIPs, ThreadReader Labels/Follow-Up B
     });
     unmount();
 
-    // Thread pop-out closes window after archiving
+    // Critical #1: re-rendering PopoutShell (e.g., via a toast) must NOT wipe typed edits in composer
+    const api2 = installMockMeridian({
+      consumePopoutDraft: vi.fn(async () => ({
+        accountId: 'acc-work',
+        to: 'elena@northstar.io',
+        subject: 'Keep My Typing',
+        bodyText: '',
+        mode: 'new' as const
+      }))
+    });
+    await useAppStore.getState().bootstrap();
+    const { unmount: unmount2 } = render(<PopoutShell hash="#popout/composer/tok-456" />);
+    const bodyEl = await screen.findByLabelText(/message body/i);
+    await user.type(bodyEl, 'Do not lose this text');
+    // Trigger toast re-render on PopoutShell
+    useAppStore.getState().pushToast({ tone: 'info', title: 'Background notice' });
+    expect((bodyEl as HTMLTextAreaElement).value).toBe('Do not lose this text');
+    // Clicking Send + beforeunload must NOT save a ghost draft (Critical #2)
+    await user.click(screen.getByRole('button', { name: /send email/i }));
+    window.dispatchEvent(new Event('beforeunload'));
+    expect(api2.saveDraft).not.toHaveBeenCalled();
+    unmount2();
+
+    // Important #4 & #8: non-inbox thread pop-out preserves existing labels from getThreadLabels,
+    // and onMailUpdated refresh preserves allowRemoteImages without re-marking read
+    let mailUpdatedCb: (() => void) | undefined;
+    const api3 = installMockMeridian({
+      listThreads: vi.fn(async () => []), // simulate thread not in unified_inbox
+      getThreadLabels: vi.fn(async () => [
+        { id: 'lbl-vip', name: 'VIP Clients', color: '#f59e0b', createdAt: '2026-12-16T08:00:00.000Z' }
+      ]),
+      onMailUpdated: vi.fn((cb) => {
+        mailUpdatedCb = cb;
+        return () => {};
+      })
+    });
+    useAppStore.getState().resetState();
+    await useAppStore.getState().bootstrap();
     render(<PopoutShell hash="#popout/thread/t-1" />);
     await waitFor(() => {
       expect(
         screen.getByRole('heading', { name: 'Q1 Roadmap Kickoff Invite' })
       ).toBeInTheDocument();
     });
+    // Adding Finance label must KEEP existing lbl-vip from getThreadLabels
+    await user.click(screen.getByRole('button', { name: /manage labels/i }));
+    await user.click(screen.getByRole('button', { name: /finance/i }));
+    expect(api3.setThreadLabels).toHaveBeenCalledWith(
+      't-1',
+      expect.arrayContaining(['lbl-vip', 'lbl-fin'])
+    );
+
+    // Load remote images, then trigger background onMailUpdated -> must keep allowRemoteImages: true & not call updateThreadFlags
+    await user.click(screen.getByRole('button', { name: /load images/i }));
+    (api3.updateThreadFlags as ReturnType<typeof vi.fn>).mockClear();
+    (api3.getThread as ReturnType<typeof vi.fn>).mockClear();
+    mailUpdatedCb?.();
+    await waitFor(() => {
+      expect(api3.getThread).toHaveBeenCalledWith('t-1', { allowRemoteImages: true });
+    });
+    expect(api3.updateThreadFlags).not.toHaveBeenCalled();
+
+    // Archiving closes thread pop-out
     await user.click(screen.getByRole('button', { name: /^archive$/i }));
     await waitFor(() => {
-      expect(api.updateThreadFlags).toHaveBeenCalledWith('t-1', { isArchived: true });
-      expect(api.windowClose).toHaveBeenCalledTimes(2);
+      expect(api3.updateThreadFlags).toHaveBeenCalledWith('t-1', { isArchived: true });
+      expect(api3.windowClose).toHaveBeenCalled();
     });
+  });
+
+  it('refreshes folders after bulk triage and refreshes people after trustSender (Important #5 & #6)', async () => {
+    const api = installMockMeridian();
+    await useAppStore.getState().bootstrap();
+    (api.listFolders as ReturnType<typeof vi.fn>).mockClear();
+    (api.listPeople as ReturnType<typeof vi.fn>).mockClear();
+
+    useAppStore.getState().toggleThreadSelection('t-1');
+    await useAppStore.getState().bulkUpdateSelectedFlags({ isRead: true });
+    expect(api.listFolders).toHaveBeenCalled();
+
+    useAppStore.getState().setActiveView('senders');
+    (api.listPeople as ReturnType<typeof vi.fn>).mockClear();
+    await useAppStore.getState().trustSender('elena@northstar.io', true);
+    expect(api.listPeople).toHaveBeenCalled();
   });
 });

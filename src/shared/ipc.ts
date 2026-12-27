@@ -91,6 +91,7 @@ export const IPC_CHANNELS = Object.freeze({
   LABELS_LIST: 'labels:list',
   LABELS_SAVE: 'labels:save',
   LABELS_DELETE: 'labels:delete',
+  LABELS_GET_THREAD: 'labels:getThread',
   LABELS_SET_THREAD: 'labels:setThread',
   LABELS_ADD_THREADS: 'labels:addThreads',
   LABELS_REMOVE_THREADS: 'labels:removeThreads',
@@ -211,6 +212,7 @@ export interface MeridianApi {
   listLabels?(): Promise<Label[]>;
   saveLabel?(input: LabelInput): Promise<Label>;
   deleteLabel?(labelId: string): Promise<void>;
+  getThreadLabels?(threadId: string): Promise<Label[]>;
   setThreadLabels?(threadId: string, labelIds: string[]): Promise<void>;
   addLabelToThreads?(threadIds: string[], labelId: string): Promise<void>;
   removeLabelFromThreads?(threadIds: string[], labelId: string): Promise<void>;

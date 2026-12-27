@@ -120,9 +120,10 @@ export const MailComposerView = React.forwardRef<MailComposerHandle, MailCompose
       }))
     );
     const [sending, setSending] = useState(false);
-    const [sentOrDiscarded, setSentOrDiscarded] = useState(false);
     const [aiLoading, setAiLoading] = useState(false);
     const editorRef = useRef<HTMLDivElement | null>(null);
+    const skipAutoFlushRef = useRef(false);
+    const flushedRef = useRef(false);
 
     const latestDraftRef = useRef({
       draft,
@@ -134,8 +135,7 @@ export const MailComposerView = React.forwardRef<MailComposerHandle, MailCompose
       subject,
       bodyText,
       bodyHtml,
-      richMode,
-      sentOrDiscarded
+      richMode
     });
     latestDraftRef.current = {
       draft,
@@ -147,8 +147,7 @@ export const MailComposerView = React.forwardRef<MailComposerHandle, MailCompose
       subject,
       bodyText,
       bodyHtml,
-      richMode,
-      sentOrDiscarded
+      richMode
     };
 
     useEffect(() => {
@@ -165,7 +164,8 @@ export const MailComposerView = React.forwardRef<MailComposerHandle, MailCompose
       setScheduleAt('');
       setShowSchedulePicker(false);
       setFollowUpDays(draft.followUpDays ?? 0);
-      setSentOrDiscarded(false);
+      skipAutoFlushRef.current = false;
+      flushedRef.current = false;
       setSlashQuery(null);
       setAttachments(
         (draft.attachments ?? []).map((a) => ({
@@ -191,7 +191,7 @@ export const MailComposerView = React.forwardRef<MailComposerHandle, MailCompose
     useEffect(() => {
       const timer = setInterval(() => {
         const cur = latestDraftRef.current;
-        if (cur.sentOrDiscarded || !cur.accountId) return;
+        if (skipAutoFlushRef.current || !cur.accountId) return;
         if (!cur.subject.trim() && !cur.bodyText.trim()) return;
         void window.meridian
           .saveDraft({
@@ -205,7 +205,10 @@ export const MailComposerView = React.forwardRef<MailComposerHandle, MailCompose
             bodyHtml: cur.richMode ? DOMPurify.sanitize(cur.bodyHtml) : textToHtml(cur.bodyText),
             threadId: cur.draft.inReplyToThreadId
           })
-          .then((res) => setDraftId(res.draftId))
+          .then((res) => {
+            latestDraftRef.current.draftId = res.draftId;
+            setDraftId(res.draftId);
+          })
           .catch(() => {});
       }, 15_000);
       return () => clearInterval(timer);
@@ -214,9 +217,10 @@ export const MailComposerView = React.forwardRef<MailComposerHandle, MailCompose
     useImperativeHandle(ref, () => ({
       flushUnsavedDraft: async () => {
         const cur = latestDraftRef.current;
-        if (cur.sentOrDiscarded || !cur.accountId) return;
+        if (skipAutoFlushRef.current || flushedRef.current || !cur.accountId) return;
         if (!cur.subject.trim() && !cur.bodyText.trim()) return;
-        await window.meridian.saveDraft({
+        flushedRef.current = true;
+        const res = await window.meridian.saveDraft({
           id: cur.draftId,
           accountId: cur.accountId,
           to: parseRecipients(cur.to),
@@ -227,6 +231,8 @@ export const MailComposerView = React.forwardRef<MailComposerHandle, MailCompose
           bodyHtml: cur.richMode ? DOMPurify.sanitize(cur.bodyHtml) : textToHtml(cur.bodyText),
           threadId: cur.draft.inReplyToThreadId
         });
+        latestDraftRef.current.draftId = res.draftId;
+        setDraftId(res.draftId);
       }
     }));
 
@@ -256,6 +262,7 @@ export const MailComposerView = React.forwardRef<MailComposerHandle, MailCompose
     };
 
     const handleBodyTextChange = (nextText: string): void => {
+      flushedRef.current = false;
       setBodyText(nextText);
       setBodyHtml(textToHtml(nextText));
       const match = nextText.match(/(?:^|\s)\/([a-zA-Z0-9_-]*)$/);
@@ -386,7 +393,7 @@ export const MailComposerView = React.forwardRef<MailComposerHandle, MailCompose
           },
           scheduleAt ? { sendAtIso: new Date(scheduleAt).toISOString() } : undefined
         );
-        setSentOrDiscarded(true);
+        skipAutoFlushRef.current = true;
         onAfterSend?.();
       } catch (err) {
         pushToast({
@@ -793,7 +800,7 @@ export const MailComposerView = React.forwardRef<MailComposerHandle, MailCompose
               <button
                 type="button"
                 onClick={() => {
-                  setSentOrDiscarded(true);
+                  skipAutoFlushRef.current = true;
                   if (draftId) void window.meridian.deleteDraft(draftId);
                   onClose();
                 }}

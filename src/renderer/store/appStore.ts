@@ -108,6 +108,7 @@ export interface AppStoreState {
   threads: ThreadSummary[];
   activeThreadId: string | null;
   activeMessages: SanitizedMessage[];
+  activeThreadLabels: Label[];
   allowRemoteImagesForThread: boolean;
 
   // Calendar state
@@ -171,7 +172,10 @@ export interface AppStoreState {
   receiveUndoSendQueued: (ev: UndoSendQueuedEvent) => void;
 
   refreshThreads: () => Promise<void>;
-  selectThread: (threadId: string | null, opts?: { allowRemoteImages?: boolean }) => Promise<void>;
+  selectThread: (
+    threadId: string | null,
+    opts?: { allowRemoteImages?: boolean; markRead?: boolean }
+  ) => Promise<void>;
   resumeDraftInComposer: (threadId: string) => Promise<void>;
   loadRemoteImagesForActiveThread: () => Promise<void>;
   trustSender: (email: string, trusted: boolean) => Promise<void>;
@@ -312,6 +316,7 @@ const initialBaseState = {
   threads: [] as ThreadSummary[],
   activeThreadId: null as string | null,
   activeMessages: [] as SanitizedMessage[],
+  activeThreadLabels: [] as Label[],
   allowRemoteImagesForThread: false,
   calendarMode: 'week' as CalendarViewMode,
   calendarAnchorDate: toDateKey(new Date()),
@@ -482,8 +487,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   refreshM1Meta: async () => {
     const api = window.meridian;
     if (!api) return;
-    const [labels, signatures, templates, followUps, scheduledSends, outboxMutations] =
+    const [folders, labels, signatures, templates, followUps, scheduledSends, outboxMutations] =
       await Promise.all([
+        api.listFolders(),
         api.listLabels?.() ?? Promise.resolve(get().labels),
         api.listSignatures?.() ?? Promise.resolve(get().signatures),
         api.listTemplates?.() ?? Promise.resolve(get().templates),
@@ -491,7 +497,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         api.listScheduledSends?.() ?? Promise.resolve(get().scheduledSends),
         api.listOutboxMutations?.() ?? Promise.resolve(get().outboxMutations)
       ]);
-    set({ labels, signatures, templates, followUps, scheduledSends, outboxMutations });
+    set({ folders, labels, signatures, templates, followUps, scheduledSends, outboxMutations });
   },
 
   saveLabel: async (input) => {
@@ -513,6 +519,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setThreadLabels: async (threadId, labelIds) => {
     if (!window.meridian.setThreadLabels) return;
     await window.meridian.setThreadLabels(threadId, labelIds);
+    const updatedLabels =
+      get().activeThreadId === threadId
+        ? get().labels.filter((l) => labelIds.includes(l.id))
+        : get().activeThreadLabels;
+    set({ activeThreadLabels: updatedLabels });
     await Promise.all([get().refreshM1Meta(), get().refreshThreads()]);
   },
 
@@ -705,20 +716,32 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   selectThread: async (threadId, opts) => {
     if (!threadId) {
-      set({ activeThreadId: null, activeMessages: [], allowRemoteImagesForThread: false });
+      set({
+        activeThreadId: null,
+        activeMessages: [],
+        activeThreadLabels: [],
+        allowRemoteImagesForThread: false
+      });
       return;
     }
     const allowRemote = Boolean(opts?.allowRemoteImages);
-    const msgs = await window.meridian.getThread(threadId, { allowRemoteImages: allowRemote });
+    const shouldMarkRead = opts?.markRead !== false;
+    const [msgs, fetchedLabels] = await Promise.all([
+      window.meridian.getThread(threadId, { allowRemoteImages: allowRemote }),
+      window.meridian.getThreadLabels
+        ? window.meridian.getThreadLabels(threadId)
+        : Promise.resolve(get().threads.find((t) => t.threadId === threadId)?.labels ?? [])
+    ]);
     set({
       activeThreadId: threadId,
       activeMessages: msgs,
+      activeThreadLabels: fetchedLabels,
       allowRemoteImagesForThread: allowRemote
     });
 
-    if (msgs.some((m) => !m.isRead)) {
+    if (shouldMarkRead && msgs.some((m) => !m.isRead)) {
       await window.meridian.updateThreadFlags(threadId, { isRead: true });
-      await get().refreshThreads();
+      await Promise.all([get().refreshThreads(), get().refreshM1Meta()]);
     }
   },
 
@@ -754,7 +777,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       await get().selectThread(activeId, { allowRemoteImages: trusted });
     }
     if (get().activeView === 'senders') {
-      await get().refreshSenders();
+      await Promise.all([get().refreshSenders(), get().refreshPeople()]);
     }
     get().pushToast({
       tone: 'success',

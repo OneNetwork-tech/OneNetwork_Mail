@@ -289,6 +289,14 @@ describe('Meridian 2.0 M1 Task 1: Signatures, Templates, Follow-Ups, Labels, Con
     expect(scheduledSendRepo.reschedule(sched.id, '2026-12-29T11:00:00.000Z')).toBe(true);
     expect(scheduledSendRepo.listAllVisible()[0].sendAt).toBe('2026-12-29T11:00:00.000Z');
 
+    // Important #3: failed scheduled sends must be cancellable (for Cancel & Edit in Composer)
+    scheduledSendRepo.markFailed(sched.id, 'SMTP 550');
+    expect(scheduledSendRepo.cancel(sched.id)).toBe(true);
+    expect(scheduledSendRepo.listAllVisible()).toHaveLength(0);
+
+    // Important #7: smartView 'label' without labelId must return empty array, not all messages
+    expect(messagesRepo.listThreads({ smartView: 'label' })).toEqual([]);
+
     const mut = outboxRepo.enqueue({
       accountId: acc.id,
       entityType: 'mail',

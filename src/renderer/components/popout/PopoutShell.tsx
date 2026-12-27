@@ -14,7 +14,6 @@ export function PopoutShell({ hash }: PopoutShellProps): React.ReactElement {
   const initialized = useAppStore((s) => s.initialized);
   const bootstrap = useAppStore((s) => s.bootstrap);
   const selectThread = useAppStore((s) => s.selectThread);
-  const accounts = useAppStore((s) => s.accounts);
   const toasts = useAppStore((s) => s.toasts);
   const dismissToast = useAppStore((s) => s.dismissToast);
 
@@ -26,6 +25,7 @@ export function PopoutShell({ hash }: PopoutShellProps): React.ReactElement {
   const [popoutDraft, setPopoutDraft] = useState<ComposerDraftState | null>(null);
   const [loading, setLoading] = useState(true);
   const composerRef = useRef<MailComposerHandle | null>(null);
+  const closingRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -62,22 +62,27 @@ export function PopoutShell({ hash }: PopoutShellProps): React.ReactElement {
     };
     void init();
 
-    // Sync updates from main window
+    // Sync updates from main window (preserve allowRemoteImages & avoid re-marking unread threads read)
     const api = window.meridian;
     const unsubs = api
       ? [
           api.onMailUpdated(() => {
             if (popoutThreadId) {
-              void useAppStore.getState().selectThread(popoutThreadId);
+              const s = useAppStore.getState();
+              void s.selectThread(popoutThreadId, {
+                allowRemoteImages: s.allowRemoteImagesForThread,
+                markRead: false
+              });
             }
             void useAppStore.getState().refreshM1Meta();
           })
         ]
       : [];
 
-    // Flush unsaved composer draft on Alt+F4 / OS close
+    // Flush unsaved composer draft on Alt+F4 / OS close (guard against double-flush)
     const onBeforeUnload = (): void => {
-      if (composerToken) {
+      if (composerToken && !closingRef.current) {
+        closingRef.current = true;
         void composerRef.current?.flushUnsavedDraft();
       }
     };
@@ -91,7 +96,8 @@ export function PopoutShell({ hash }: PopoutShellProps): React.ReactElement {
   }, [initialized, bootstrap, composerToken, popoutThreadId, selectThread]);
 
   const handleCloseWindow = async (): Promise<void> => {
-    if (composerToken) {
+    if (composerToken && !closingRef.current) {
+      closingRef.current = true;
       await composerRef.current?.flushUnsavedDraft();
     }
     await window.meridian?.windowClose?.();
@@ -149,17 +155,16 @@ export function PopoutShell({ hash }: PopoutShellProps): React.ReactElement {
         ) : composerToken && popoutDraft ? (
           <MailComposerView
             ref={composerRef}
-            draft={{
-              ...popoutDraft,
-              accountId:
-                popoutDraft.accountId ||
-                accounts.find((a) => a.capabilities.mail)?.id ||
-                accounts[0]?.id ||
-                ''
-            }}
+            draft={popoutDraft}
             isPopout
-            onClose={() => void window.meridian?.windowClose?.()}
-            onAfterSend={() => void window.meridian?.windowClose?.()}
+            onClose={() => {
+              closingRef.current = true;
+              void window.meridian?.windowClose?.();
+            }}
+            onAfterSend={() => {
+              closingRef.current = true;
+              void window.meridian?.windowClose?.();
+            }}
           />
         ) : popoutThreadId ? (
           <ThreadReader isPopout onClosePopout={() => void window.meridian?.windowClose?.()} />

@@ -474,6 +474,9 @@ export function installMockMeridian(overrides?: Partial<MeridianApi>): MeridianA
       createdAt: new Date().toISOString()
     })),
     deleteLabel: vi.fn(async () => {}),
+    getThreadLabels: vi.fn(
+      async (threadId) => SAMPLE_THREADS.find((t) => t.threadId === threadId)?.labels ?? []
+    ),
     setThreadLabels: vi.fn(async () => {}),
     addLabelToThreads: vi.fn(async () => {}),
     removeLabelFromThreads: vi.fn(async () => {}),

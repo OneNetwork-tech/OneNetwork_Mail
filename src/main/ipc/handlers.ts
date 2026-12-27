@@ -585,6 +585,9 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     deps.labelsRepo.deleteLabel(labelId);
     deps.notifyMailUpdated();
   });
+  ipcMain.handle(IPC_CHANNELS.LABELS_GET_THREAD, (_e, threadId: string) =>
+    deps.labelsRepo.getLabelsForThreads([threadId]).get(threadId) ?? []
+  );
   ipcMain.handle(IPC_CHANNELS.LABELS_SET_THREAD, (_e, threadId: string, labelIds: string[]) => {
     deps.labelsRepo.setThreadLabels(threadId, labelIds);
     deps.notifyMailUpdated();

@@ -68,6 +68,7 @@ const api: MeridianApi = {
   listLabels: () => ipcRenderer.invoke(IPC_CHANNELS.LABELS_LIST),
   saveLabel: (input) => ipcRenderer.invoke(IPC_CHANNELS.LABELS_SAVE, input),
   deleteLabel: (labelId) => ipcRenderer.invoke(IPC_CHANNELS.LABELS_DELETE, labelId),
+  getThreadLabels: (threadId) => ipcRenderer.invoke(IPC_CHANNELS.LABELS_GET_THREAD, threadId),
   setThreadLabels: (threadId, labelIds) =>
     ipcRenderer.invoke(IPC_CHANNELS.LABELS_SET_THREAD, threadId, labelIds),
   addLabelToThreads: (threadIds, labelId) =>
