@@ -8,13 +8,27 @@ import type {
   Calendar,
   CalendarEvent,
   ConnectionTestResult,
+  Contact,
+  ContactInput,
+  EmailSignature,
+  EmailSignatureInput,
+  EmailTemplate,
+  EmailTemplateInput,
   ExpandedEventOccurrence,
   Folder,
+  FollowUp,
+  FollowUpStatus,
   FreeSlot,
+  Label,
+  LabelInput,
   MailRule,
   MailRuleInput,
   MeetingBriefResult,
   MeetingPrepContext,
+  OutboxMutation,
+  PersonSummary,
+  PopoutComposerPayload,
+  PopoutRequest,
   RsvpStatus,
   SanitizedMessage,
   SaveDraftInput,
@@ -26,6 +40,7 @@ import type {
   SyncStatusEvent,
   ThreadListQuery,
   ThreadSummary,
+  UndoSendQueuedEvent,
   UnifiedSearchResults,
   UpdateSettingsInput
 } from './types';
@@ -41,11 +56,17 @@ export const IPC_CHANNELS = Object.freeze({
   MAIL_LIST_THREADS: 'mail:listThreads',
   MAIL_GET_THREAD: 'mail:getThread',
   MAIL_UPDATE_FLAGS: 'mail:updateFlags',
+  MAIL_BULK_UPDATE_FLAGS: 'mail:bulkUpdateFlags',
   MAIL_SNOOZE: 'mail:snooze',
   MAIL_SEND: 'mail:send',
   MAIL_SCHEDULE_SEND: 'mail:scheduleSend',
   MAIL_CANCEL_SCHEDULED: 'mail:cancelScheduled',
   MAIL_LIST_SCHEDULED: 'mail:listScheduled',
+  MAIL_RESCHEDULE_SEND: 'mail:rescheduleSend',
+  MAIL_SEND_SCHEDULED_NOW: 'mail:sendScheduledNow',
+  OUTBOX_LIST: 'outbox:list',
+  OUTBOX_RETRY: 'outbox:retry',
+  OUTBOX_DISCARD: 'outbox:discard',
   MAIL_UNSUBSCRIBE: 'mail:unsubscribe',
   MAIL_SAVE_DRAFT: 'mail:saveDraft',
   MAIL_DELETE_DRAFT: 'mail:deleteDraft',
@@ -55,6 +76,30 @@ export const IPC_CHANNELS = Object.freeze({
   MAIL_OPEN_ATTACHMENT: 'mail:openAttachment',
   MAIL_REVEAL_ATTACHMENT: 'mail:revealAttachment',
   MAIL_PICK_ATTACHMENTS: 'mail:pickAttachments',
+
+  SIGNATURES_LIST: 'signatures:list',
+  SIGNATURES_SAVE: 'signatures:save',
+  SIGNATURES_DELETE: 'signatures:delete',
+  TEMPLATES_LIST: 'templates:list',
+  TEMPLATES_SAVE: 'templates:save',
+  TEMPLATES_DELETE: 'templates:delete',
+
+  FOLLOWUPS_LIST: 'followups:list',
+  FOLLOWUPS_DISMISS: 'followups:dismiss',
+  FOLLOWUPS_SNOOZE: 'followups:snooze',
+
+  LABELS_LIST: 'labels:list',
+  LABELS_SAVE: 'labels:save',
+  LABELS_DELETE: 'labels:delete',
+  LABELS_GET_THREAD: 'labels:getThread',
+  LABELS_SET_THREAD: 'labels:setThread',
+  LABELS_ADD_THREADS: 'labels:addThreads',
+  LABELS_REMOVE_THREADS: 'labels:removeThreads',
+
+  CONTACTS_LIST_PEOPLE: 'contacts:listPeople',
+  CONTACTS_SAVE: 'contacts:save',
+  CONTACTS_DELETE: 'contacts:delete',
+  CONTACTS_TOGGLE_VIP: 'contacts:toggleVip',
 
   RULES_LIST: 'rules:list',
   RULES_SAVE: 'rules:save',
@@ -81,6 +126,8 @@ export const IPC_CHANNELS = Object.freeze({
   WINDOW_TOGGLE_MAXIMIZE: 'window:toggleMaximize',
   WINDOW_CLOSE: 'window:close',
   WINDOW_IS_MAXIMIZED: 'window:isMaximized',
+  WINDOW_OPEN_POPOUT: 'window:openPopout',
+  WINDOW_CONSUME_POPOUT_DRAFT: 'window:consumePopoutDraft',
 
   SEARCH_UNIFIED: 'search:unified',
   SENDERS_LIST: 'senders:list',
@@ -100,7 +147,8 @@ export const IPC_EVENTS = Object.freeze({
   SYNC_CONFLICT: 'sync:conflict',
   MAIL_UPDATED: 'mail:updated',
   CALENDAR_UPDATED: 'calendar:updated',
-  TRAY_ACTION: 'tray:action'
+  TRAY_ACTION: 'tray:action',
+  UNDO_SEND_QUEUED: 'mail:undoSendQueued'
 });
 
 export type TrayAction = 'compose' | 'new_event' | 'sync';
@@ -125,11 +173,21 @@ export interface MeridianApi {
   listThreads(query: ThreadListQuery): Promise<ThreadSummary[]>;
   getThread(threadId: string, options?: { allowRemoteImages?: boolean }): Promise<SanitizedMessage[]>;
   updateThreadFlags(threadId: string, patch: MessageFlagPatch): Promise<void>;
+  bulkUpdateThreadFlags?(threadIds: string[], patch: MessageFlagPatch): Promise<{ affected: number }>;
   snoozeThread(threadId: string, untilIso: string | null): Promise<void>;
   sendMail(input: SendMailInput): Promise<{ messageId: string }>;
-  scheduleSend?(input: SendMailInput, sendAtIso: string): Promise<ScheduledSend>;
+  scheduleSend?(
+    input: SendMailInput,
+    sendAtIso: string,
+    opts?: { isUndoGrace?: boolean }
+  ): Promise<ScheduledSend>;
   cancelScheduledSend?(scheduledId: string): Promise<{ cancelled: boolean }>;
   listScheduledSends?(): Promise<ScheduledSend[]>;
+  rescheduleScheduledSend?(scheduledId: string, newSendAtIso: string): Promise<{ updated: boolean }>;
+  sendScheduledNow?(scheduledId: string): Promise<{ sent: boolean }>;
+  listOutboxMutations?(): Promise<OutboxMutation[]>;
+  retryOutboxMutation?(mutationId: string): Promise<void>;
+  discardOutboxMutation?(mutationId: string): Promise<void>;
   unsubscribeMessage?(messageId: string): Promise<{ ok: boolean; method: 'post' | 'browser'; message: string }>;
   saveDraft(input: SaveDraftInput): Promise<{ draftId: string }>;
   deleteDraft(draftId: string): Promise<void>;
@@ -139,6 +197,30 @@ export interface MeridianApi {
   openAttachment?(attachmentId: string): Promise<void>;
   revealAttachment?(attachmentId: string): Promise<void>;
   pickAttachments(): Promise<Array<{ filename: string; path: string; sizeBytes: number }>>;
+
+  listSignatures?(accountId?: string): Promise<EmailSignature[]>;
+  saveSignature?(input: EmailSignatureInput): Promise<EmailSignature>;
+  deleteSignature?(signatureId: string): Promise<void>;
+  listTemplates?(): Promise<EmailTemplate[]>;
+  saveTemplate?(input: EmailTemplateInput): Promise<EmailTemplate>;
+  deleteTemplate?(templateId: string): Promise<void>;
+
+  listFollowUps?(status?: FollowUpStatus): Promise<FollowUp[]>;
+  dismissFollowUp?(followUpId: string): Promise<void>;
+  snoozeFollowUp?(followUpId: string, newRemindAtIso: string): Promise<void>;
+
+  listLabels?(): Promise<Label[]>;
+  saveLabel?(input: LabelInput): Promise<Label>;
+  deleteLabel?(labelId: string): Promise<void>;
+  getThreadLabels?(threadId: string): Promise<Label[]>;
+  setThreadLabels?(threadId: string, labelIds: string[]): Promise<void>;
+  addLabelToThreads?(threadIds: string[], labelId: string): Promise<void>;
+  removeLabelFromThreads?(threadIds: string[], labelId: string): Promise<void>;
+
+  listPeople?(query?: string): Promise<PersonSummary[]>;
+  saveContact?(input: ContactInput): Promise<Contact>;
+  deleteContact?(contactId: string): Promise<void>;
+  toggleVip?(email: string, isVip: boolean, fallbackName?: string): Promise<Contact>;
 
   listRules?(): Promise<MailRule[]>;
   saveRule?(input: MailRuleInput): Promise<MailRule>;
@@ -172,6 +254,8 @@ export interface MeridianApi {
   windowToggleMaximize?(): Promise<boolean>;
   windowClose?(): Promise<void>;
   windowIsMaximized?(): Promise<boolean>;
+  openPopout?(request: PopoutRequest): Promise<void>;
+  consumePopoutDraft?(token: string): Promise<Partial<PopoutComposerPayload> | null>;
 
   unifiedSearch(query: string, filters?: { accountIds?: string[] }): Promise<UnifiedSearchResults>;
   listSenders(query?: string): Promise<SenderSummary[]>;
@@ -190,4 +274,5 @@ export interface MeridianApi {
   onMailUpdated(cb: () => void): () => void;
   onCalendarUpdated(cb: () => void): () => void;
   onTrayAction(cb: (action: TrayAction) => void): () => void;
+  onUndoSendQueued?(cb: (event: UndoSendQueuedEvent) => void): () => void;
 }

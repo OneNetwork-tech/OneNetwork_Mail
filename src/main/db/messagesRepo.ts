@@ -3,7 +3,10 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import type {
   Attachment,
   EmailAddress,
+  FollowUpStatus,
+  Label,
   Message,
+  PersonSummary,
   RsvpStatus,
   SaveDraftInput,
   SenderSummary,
@@ -11,6 +14,7 @@ import type {
   ThreadSummary
 } from '../../shared/types';
 import type { MessageFlagPatch } from '../../shared/ipc';
+import { withTransaction } from './database';
 import { sanitizeFtsQuery } from './migrations';
 
 interface MessageRow {
@@ -111,6 +115,10 @@ function mapAttachment(row: AttachmentRow): Attachment {
 export class MessagesRepo {
   constructor(private readonly db: DatabaseSync) {}
 
+  getDb(): DatabaseSync {
+    return this.db;
+  }
+
   upsertMessage(msg: Message): Message {
     this.db
       .prepare(
@@ -206,21 +214,89 @@ export class MessagesRepo {
       grouped.set(row.thread_id, list);
     }
 
+    const threadIds = Array.from(grouped.keys());
+    const labelsByThread = new Map<string, Label[]>();
+    const followUpByThread = new Map<
+      string,
+      { id: string; status: FollowUpStatus; remindAt: string }
+    >();
+    const vipEmails = new Set<string>();
+
+    if (threadIds.length > 0) {
+      const placeholders = threadIds.map(() => '?').join(', ');
+      const labelRows = this.db
+        .prepare(
+          `SELECT tl.thread_id, l.id, l.name, l.color, l.created_at
+           FROM thread_labels tl
+           JOIN labels l ON l.id = tl.label_id
+           WHERE tl.thread_id IN (${placeholders})
+           ORDER BY l.name ASC`
+        )
+        .all(...threadIds) as unknown as Array<{
+        thread_id: string;
+        id: string;
+        name: string;
+        color: string;
+        created_at: string;
+      }>;
+      for (const lr of labelRows) {
+        const list = labelsByThread.get(lr.thread_id) ?? [];
+        list.push({ id: lr.id, name: lr.name, color: lr.color, createdAt: lr.created_at });
+        labelsByThread.set(lr.thread_id, list);
+      }
+
+      const fuRows = this.db
+        .prepare(
+          `SELECT id, thread_id, status, remind_at
+           FROM follow_ups
+           WHERE thread_id IN (${placeholders}) AND status IN ('pending', 'due')
+           ORDER BY CASE WHEN status = 'due' THEN 0 ELSE 1 END, remind_at ASC`
+        )
+        .all(...threadIds) as unknown as Array<{
+        id: string;
+        thread_id: string;
+        status: string;
+        remind_at: string;
+      }>;
+      for (const fu of fuRows) {
+        if (!followUpByThread.has(fu.thread_id)) {
+          followUpByThread.set(fu.thread_id, {
+            id: fu.id,
+            status: fu.status as FollowUpStatus,
+            remindAt: fu.remind_at
+          });
+        }
+      }
+
+      const vRows = this.db
+        .prepare('SELECT email FROM contacts WHERE is_vip = 1')
+        .all() as unknown as Array<{ email: string }>;
+      for (const vr of vRows) {
+        vipEmails.add(vr.email.toLowerCase());
+      }
+    }
+
     const summaries: Array<ThreadSummary & { _sortKey: string }> = [];
     for (const [threadId, msgs] of grouped.entries()) {
       msgs.sort((a, b) => a.date.localeCompare(b.date));
       const latest = msgs[msgs.length - 1];
+      const fu = followUpByThread.get(threadId) ?? null;
       const sortKey = msgs.reduce(
         (max, m) => {
           const candidate = m.woken_at && m.woken_at > m.date ? m.woken_at : m.date;
           return candidate > max ? candidate : max;
         },
-        latest.date
+        fu && fu.status === 'due' && fu.remindAt > latest.date ? fu.remindAt : latest.date
       );
       const seenEmails = new Set<string>();
       const participants: EmailAddress[] = [];
+      let isVip = false;
+      const selfEmail = latest.account_email.toLowerCase();
       for (const m of msgs) {
         const key = m.from_email.toLowerCase();
+        if (key && key !== selfEmail && vipEmails.has(key)) {
+          isVip = true;
+        }
         if (!seenEmails.has(key)) {
           seenEmails.add(key);
           participants.push({ name: m.from_name, email: m.from_email });
@@ -248,12 +324,20 @@ export class MessagesRepo {
         hasAttachments: msgs.some((m) => m.has_attachments === 1),
         hasInvite: msgs.some((m) => Boolean(m.ics_payload)),
         latestMessageId: latest.id,
+        labels: labelsByThread.get(threadId) ?? [],
+        isVip,
+        followUpId: fu?.id ?? null,
+        followUpStatus: fu?.status ?? null,
+        followUpRemindAt: fu?.remindAt ?? null,
         _sortKey: sortKey
       });
     }
 
     summaries.sort((a, b) => {
       if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+      const aDue = a.followUpStatus === 'due';
+      const bDue = b.followUpStatus === 'due';
+      if (aDue !== bDue) return aDue ? -1 : 1;
       return b._sortKey.localeCompare(a._sortKey);
     });
     return summaries.map(({ _sortKey: _ignored, ...rest }) => rest);
@@ -266,7 +350,10 @@ export class MessagesRepo {
     switch (query.smartView) {
       case 'unified_inbox':
         conditions.push(
-          "f.role = 'inbox' AND m.is_archived = 0 AND m.is_trashed = 0 AND m.is_draft = 0 AND m.snoozed_until IS NULL"
+          `((f.role = 'inbox' AND m.is_archived = 0 AND m.is_trashed = 0 AND m.is_draft = 0 AND m.snoozed_until IS NULL)
+            OR (m.is_trashed = 0 AND m.is_draft = 0 AND EXISTS (
+              SELECT 1 FROM follow_ups fu WHERE fu.thread_id = m.thread_id AND fu.status = 'due'
+            )))`
         );
         break;
       case 'pinned':
@@ -275,6 +362,15 @@ export class MessagesRepo {
       case 'snoozed':
         conditions.push('m.snoozed_until IS NOT NULL AND m.is_trashed = 0');
         break;
+      case 'follow_ups':
+        conditions.push(
+          `m.is_trashed = 0 AND EXISTS (
+            SELECT 1 FROM follow_ups fu WHERE fu.thread_id = m.thread_id AND fu.status IN ('pending', 'due')
+          )`
+        );
+        break;
+      case 'scheduled':
+        return [];
       case 'sent':
         conditions.push("f.role = 'sent' AND m.is_trashed = 0");
         break;
@@ -292,6 +388,13 @@ export class MessagesRepo {
           conditions.push('m.folder_id = ?');
           params.push(query.folderId);
         }
+        break;
+      case 'label':
+        if (!query.labelId) return [];
+        conditions.push(
+          'm.is_trashed = 0 AND EXISTS (SELECT 1 FROM thread_labels tl WHERE tl.thread_id = m.thread_id AND tl.label_id = ?)'
+        );
+        params.push(query.labelId);
         break;
     }
 
@@ -399,6 +502,26 @@ export class MessagesRepo {
     if (sets.length === 0) return;
     params.push(threadId);
     this.db.prepare(`UPDATE messages SET ${sets.join(', ')} WHERE thread_id = ?`).run(...params);
+  }
+
+  bulkUpdateThreadFlags(
+    threadIds: string[],
+    patch: MessageFlagPatch
+  ): Array<{ threadId: string; accountId: string }> {
+    const uniqueIds = Array.from(new Set(threadIds.filter(Boolean)));
+    if (uniqueIds.length === 0) return [];
+    return withTransaction(this.db, () => {
+      const affected: Array<{ threadId: string; accountId: string }> = [];
+      for (const tid of uniqueIds) {
+        const row = this.db
+          .prepare('SELECT account_id FROM messages WHERE thread_id = ? LIMIT 1')
+          .get(tid) as unknown as { account_id: string } | undefined;
+        if (!row) continue;
+        this.updateThreadFlags(tid, patch);
+        affected.push({ threadId: tid, accountId: row.account_id });
+      }
+      return affected;
+    });
   }
 
   updateMessageRsvp(messageId: string, status: RsvpStatus): void {
@@ -604,5 +727,87 @@ export class MessagesRepo {
         accountIds: r.account_ids ? r.account_ids.split(',') : [],
         isTrusted: r.is_trusted === 1
       }));
+  }
+
+  listPeople(query?: string): PersonSummary[] {
+    const filter = query?.trim().toLowerCase() ?? '';
+    const senders = this.listDerivedSenders();
+    const byEmail = new Map<string, PersonSummary>();
+
+    for (const s of senders) {
+      byEmail.set(s.email.toLowerCase(), {
+        ...s,
+        contactId: null,
+        company: '',
+        phone: '',
+        notes: '',
+        isVip: false
+      });
+    }
+
+    const contacts = this.db
+      .prepare('SELECT * FROM contacts')
+      .all() as unknown as Array<{
+      id: string;
+      email: string;
+      name: string;
+      company: string;
+      phone: string;
+      notes: string;
+      is_vip: number;
+      updated_at: string;
+    }>;
+
+    const trustedSet = new Set(
+      (
+        this.db.prepare('SELECT email FROM trusted_senders').all() as unknown as Array<{
+          email: string;
+        }>
+      ).map((r) => r.email.toLowerCase())
+    );
+
+    for (const c of contacts) {
+      const key = c.email.toLowerCase();
+      const existing = byEmail.get(key);
+      if (existing) {
+        byEmail.set(key, {
+          ...existing,
+          contactId: c.id,
+          name: c.name || existing.name,
+          company: c.company,
+          phone: c.phone,
+          notes: c.notes,
+          isVip: c.is_vip === 1
+        });
+      } else {
+        byEmail.set(key, {
+          email: key,
+          name: c.name || key,
+          messageCount: 0,
+          lastInteractionAt: c.updated_at,
+          accountIds: [],
+          isTrusted: trustedSet.has(key),
+          contactId: c.id,
+          company: c.company,
+          phone: c.phone,
+          notes: c.notes,
+          isVip: c.is_vip === 1
+        });
+      }
+    }
+
+    return Array.from(byEmail.values())
+      .filter(
+        (p) =>
+          !filter ||
+          p.email.includes(filter) ||
+          p.name.toLowerCase().includes(filter) ||
+          p.company.toLowerCase().includes(filter) ||
+          p.notes.toLowerCase().includes(filter)
+      )
+      .sort((a, b) => {
+        if (a.isVip !== b.isVip) return a.isVip ? -1 : 1;
+        return b.lastInteractionAt.localeCompare(a.lastInteractionAt);
+      });
   }
 }

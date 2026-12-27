@@ -11,6 +11,7 @@ import type { MessagesRepo } from '../db/messagesRepo';
 import type { OutboxRepo } from '../db/outboxRepo';
 import type { RulesRepo } from '../db/rulesRepo';
 import type { ScheduledSendRepo } from '../db/scheduledSendRepo';
+import type { FollowUpsRepo } from '../db/followUpsRepo';
 import type { SettingsRepo } from '../db/settingsRepo';
 import { expandEventsInRange } from '../domain/recurrence';
 import { evaluateRulesForMessage } from '../domain/rulesEngine';
@@ -30,6 +31,7 @@ export interface SyncManagerDeps {
   settingsRepo: SettingsRepo;
   rulesRepo?: RulesRepo;
   scheduledSendRepo?: ScheduledSendRepo;
+  followUpsRepo?: FollowUpsRepo;
   credentialStore?: CredentialStore;
   resolveAdapter: (account: Account) => ProviderAdapter | null;
   onSendScheduledMail?: (payload: SendMailInput) => Promise<void>;
@@ -274,6 +276,7 @@ export class SyncManager {
         if (res.added > 0 || (res.updated ?? 0) > 0) {
           mailChanged = true;
           this.applyRulesToRecentInbox();
+          this.deps.followUpsRepo?.reconcileReplies();
         }
       }
 
@@ -380,9 +383,20 @@ export class SyncManager {
   tickSnoozesAndReminders(nowIso = new Date().toISOString()): {
     wokenThreads: string[];
     firedReminders: number;
+    dueFollowUps: number;
   } {
     const wokenThreads = this.deps.messagesRepo.wakeDueSnoozes(nowIso);
-    if (wokenThreads.length > 0) {
+    const reconciledReplies = this.deps.followUpsRepo?.reconcileReplies() ?? 0;
+    const dueFollowUps = this.deps.followUpsRepo?.processDueFollowUps(nowIso) ?? [];
+
+    for (const fu of dueFollowUps) {
+      this.deps.onNotify({
+        title: `Follow-up due: ${fu.subject}`,
+        body: `No reply yet from ${fu.recipientEmail}`
+      });
+    }
+
+    if (wokenThreads.length > 0 || reconciledReplies > 0 || dueFollowUps.length > 0) {
       this.deps.accountsRepo.recalculateFolderCounts();
       this.deps.onMailUpdated();
     }
@@ -427,6 +441,6 @@ export class SyncManager {
       }
     }
 
-    return { wokenThreads, firedReminders: firedCount };
+    return { wokenThreads, firedReminders: firedCount, dueFollowUps: dueFollowUps.length };
   }
 }

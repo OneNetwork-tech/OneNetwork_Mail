@@ -1,13 +1,33 @@
 import React, { useEffect, useState } from 'react';
-import { HelpCircle, Play, Plus, Save, Shield, Sparkles, Trash2 } from 'lucide-react';
+import DOMPurify from 'dompurify';
+import { FileText, HelpCircle, PenTool, Play, Plus, Save, Shield, Sparkles, Trash2 } from 'lucide-react';
 import type { AiProvider, MailRule, MailRuleMatchField } from '../../../shared/types';
 import { useAppStore } from '../../store/appStore';
 
 export function SettingsView(): React.ReactElement {
   const settings = useAppStore((s) => s.settings);
+  const accounts = useAppStore((s) => s.accounts);
+  const signatures = useAppStore((s) => s.signatures);
+  const templates = useAppStore((s) => s.templates);
+  const saveSignature = useAppStore((s) => s.saveSignature);
+  const deleteSignature = useAppStore((s) => s.deleteSignature);
+  const saveTemplate = useAppStore((s) => s.saveTemplate);
+  const deleteTemplate = useAppStore((s) => s.deleteTemplate);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const refreshThreads = useAppStore((s) => s.refreshThreads);
   const pushToast = useAppStore((s) => s.pushToast);
+
+  // Signatures & Slash Templates state
+  const mailAccounts = accounts.filter((a) => a.capabilities.mail);
+  const [sigAccountId, setSigAccountId] = useState(mailAccounts[0]?.id ?? '');
+  const [sigName, setSigName] = useState('');
+  const [sigHtml, setSigHtml] = useState('');
+  const [sigDefault, setSigDefault] = useState(true);
+
+  const [tplName, setTplName] = useState('');
+  const [tplShortcut, setTplShortcut] = useState('');
+  const [tplSubject, setTplSubject] = useState('');
+  const [tplBody, setTplBody] = useState('');
 
   const [theme, setTheme] = useState(settings.theme);
   const [density, setDensity] = useState(settings.density);
@@ -429,6 +449,242 @@ export function SettingsView(): React.ReactElement {
                       await window.meridian?.deleteRule?.(r.id);
                       setRules((prev) => prev.filter((item) => item.id !== r.id));
                     }}
+                    className="rounded p-1 text-slate-400 hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Email Signatures */}
+        <section className="space-y-4 rounded-2xl border p-5" style={{ backgroundColor: 'var(--bg-panel)' }}>
+          <div className="flex items-center gap-2">
+            <PenTool className="h-4 w-4 text-indigo-400" />
+            <h2 className="text-sm font-semibold">Email Signatures</h2>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div>
+              <label htmlFor="sig-account" className="mb-1 block font-medium text-slate-400">
+                Account
+              </label>
+              <select
+                id="sig-account"
+                value={sigAccountId || mailAccounts[0]?.id || ''}
+                onChange={(e) => setSigAccountId(e.target.value)}
+                className="h-9 w-full rounded-lg border px-2.5"
+                style={{ backgroundColor: 'var(--bg-app)' }}
+              >
+                {mailAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} ({acc.email})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="sig-name" className="mb-1 block font-medium text-slate-400">
+                Signature Name
+              </label>
+              <input
+                id="sig-name"
+                type="text"
+                value={sigName}
+                onChange={(e) => setSigName(e.target.value)}
+                placeholder="e.g., Work Default"
+                className="h-9 w-full rounded-lg border px-3"
+                style={{ backgroundColor: 'var(--bg-app)' }}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="sig-html" className="mb-1 block font-medium text-slate-400">
+              Signature HTML
+            </label>
+            <textarea
+              id="sig-html"
+              rows={3}
+              value={sigHtml}
+              onChange={(e) => setSigHtml(e.target.value)}
+              placeholder="<p><strong>Alex Rivera</strong><br/>Staff Engineer</p>"
+              className="w-full rounded-lg border p-2.5 font-mono text-xs"
+              style={{ backgroundColor: 'var(--bg-app)' }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={sigDefault}
+                onChange={(e) => setSigDefault(e.target.checked)}
+                className="accent-indigo-600"
+              />
+              <span>Default signature for this account</span>
+            </label>
+            <button
+              type="button"
+              onClick={async () => {
+                const targetAcc = sigAccountId || mailAccounts[0]?.id;
+                if (!targetAcc || !sigHtml.trim()) return;
+                await saveSignature({
+                  accountId: targetAcc,
+                  name: sigName.trim() || 'Default Signature',
+                  html: sigHtml,
+                  isDefault: sigDefault
+                });
+                setSigName('');
+                setSigHtml('');
+              }}
+              className="flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-500"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Save Signature
+            </button>
+          </div>
+
+          {signatures.length > 0 && (
+            <div className="divide-y rounded-xl border" style={{ backgroundColor: 'var(--bg-app)' }}>
+              {signatures.map((sig) => (
+                <div key={sig.id} className="flex items-start justify-between gap-3 px-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold">{sig.name}</span>
+                      {sig.isDefault && (
+                        <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300">
+                          Default
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className="mt-1 text-slate-400"
+                      dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(sig.html) }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Delete signature ${sig.name}`}
+                    onClick={() => void deleteSignature(sig.id)}
+                    className="rounded p-1 text-slate-400 hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Snippet Templates (/slash) */}
+        <section className="space-y-4 rounded-2xl border p-5" style={{ backgroundColor: 'var(--bg-panel)' }}>
+          <div className="flex items-center gap-2">
+            <FileText className="h-4 w-4 text-indigo-400" />
+            <h2 className="text-sm font-semibold">Snippet Templates (/slash)</h2>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div>
+              <label htmlFor="tpl-name" className="mb-1 block font-medium text-slate-400">
+                Template Name
+              </label>
+              <input
+                id="tpl-name"
+                type="text"
+                value={tplName}
+                onChange={(e) => setTplName(e.target.value)}
+                placeholder="e.g., Friendly Follow-Up"
+                className="h-9 w-full rounded-lg border px-3"
+                style={{ backgroundColor: 'var(--bg-app)' }}
+              />
+            </div>
+            <div>
+              <label htmlFor="tpl-shortcut" className="mb-1 block font-medium text-slate-400">
+                Template Shortcut
+              </label>
+              <input
+                id="tpl-shortcut"
+                type="text"
+                value={tplShortcut}
+                onChange={(e) => setTplShortcut(e.target.value)}
+                placeholder="/followup"
+                className="h-9 w-full rounded-lg border px-3"
+                style={{ backgroundColor: 'var(--bg-app)' }}
+              />
+            </div>
+            <div>
+              <label htmlFor="tpl-subject" className="mb-1 block font-medium text-slate-400">
+                Default Subject (optional)
+              </label>
+              <input
+                id="tpl-subject"
+                type="text"
+                value={tplSubject}
+                onChange={(e) => setTplSubject(e.target.value)}
+                placeholder="Quick follow-up"
+                className="h-9 w-full rounded-lg border px-3"
+                style={{ backgroundColor: 'var(--bg-app)' }}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="tpl-body" className="mb-1 block font-medium text-slate-400">
+              Template Body
+            </label>
+            <textarea
+              id="tpl-body"
+              rows={3}
+              value={tplBody}
+              onChange={(e) => setTplBody(e.target.value)}
+              placeholder="Write reusable text..."
+              className="w-full rounded-lg border p-2.5"
+              style={{ backgroundColor: 'var(--bg-app)' }}
+            />
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={async () => {
+                if (!tplShortcut.trim() || !tplBody.trim()) return;
+                await saveTemplate({
+                  name: tplName.trim() || tplShortcut.trim(),
+                  shortcut: tplShortcut.trim(),
+                  subject: tplSubject.trim(),
+                  bodyText: tplBody,
+                  bodyHtml: `<p>${tplBody.replace(/\n/g, '<br/>')}</p>`
+                });
+                setTplName('');
+                setTplShortcut('');
+                setTplSubject('');
+                setTplBody('');
+              }}
+              className="flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-500"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Save Template
+            </button>
+          </div>
+
+          {templates.length > 0 && (
+            <div className="divide-y rounded-xl border" style={{ backgroundColor: 'var(--bg-app)' }}>
+              {templates.map((tpl) => (
+                <div key={tpl.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                  <div className="min-w-0 flex-1">
+                    <span className="font-semibold">{tpl.name}</span>
+                    <span className="ml-2 rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[10px] text-indigo-300">
+                      /{tpl.shortcut}
+                    </span>
+                    <p className="mt-0.5 truncate text-slate-400">{tpl.bodyText}</p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Delete template ${tpl.name}`}
+                    onClick={() => void deleteTemplate(tpl.id)}
                     className="rounded p-1 text-slate-400 hover:text-rose-400"
                   >
                     <Trash2 className="h-3.5 w-3.5" />

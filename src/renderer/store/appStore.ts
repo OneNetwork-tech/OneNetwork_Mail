@@ -3,17 +3,30 @@ import type {
   Account,
   AppSettings,
   Calendar,
+  ContactInput,
+  EmailSignature,
+  EmailSignatureInput,
+  EmailTemplate,
+  EmailTemplateInput,
   ExpandedEventOccurrence,
   Folder,
+  FollowUp,
+  Label,
+  LabelInput,
   MailFilterMode,
   MailSmartView,
+  OutboxMutation,
+  PersonSummary,
+  PopoutRequest,
   SanitizedMessage,
   SaveEventInput,
+  ScheduledSend,
   SendMailInput,
   SenderSummary,
   SyncConflictEvent,
   SyncStatusEvent,
   ThreadSummary,
+  UndoSendQueuedEvent,
   UpdateSettingsInput
 } from '../../shared/types';
 import type { MessageFlagPatch } from '../../shared/ipc';
@@ -39,6 +52,9 @@ export interface ComposerDraftState {
   inReplyToThreadId?: string;
   draftId?: string;
   attachments?: Array<{ filename: string; path: string; sizeBytes?: number }>;
+  followUpDays?: number;
+  activeSignatureId?: string | null;
+  skipAutoSignature?: boolean;
   mode: 'new' | 'reply' | 'reply_all' | 'forward';
 }
 
@@ -71,17 +87,28 @@ export interface AppStoreState {
   folders: Folder[];
   calendars: Calendar[];
   senders: SenderSummary[];
+  people: PersonSummary[];
+  labels: Label[];
+  signatures: EmailSignature[];
+  templates: EmailTemplate[];
+  followUps: FollowUp[];
+  scheduledSends: ScheduledSend[];
+  outboxMutations: OutboxMutation[];
   settings: AppSettings;
 
   // Mail state
   smartView: MailSmartView;
   selectedFolderId: string | null;
+  selectedLabelId: string | null;
   selectedAccountIds: string[];
+  selectedThreadIds: string[];
+  lastSelectedThreadId: string | null;
   filterMode: MailFilterMode;
   inlineSearch: string;
   threads: ThreadSummary[];
   activeThreadId: string | null;
   activeMessages: SanitizedMessage[];
+  activeThreadLabels: Label[];
   allowRemoteImagesForThread: boolean;
 
   // Calendar state
@@ -109,14 +136,46 @@ export interface AppStoreState {
   toggleSidebar: () => void;
   toggleAgendaRail: () => void;
 
-  setSmartView: (view: MailSmartView, folderId?: string | null) => Promise<void>;
+  setSmartView: (view: MailSmartView, folderId?: string | null, labelId?: string | null) => Promise<void>;
   toggleAccountFilter: (accountId: string) => Promise<void>;
   clearAccountFilter: () => Promise<void>;
   setFilterMode: (mode: MailFilterMode) => Promise<void>;
   setInlineSearch: (q: string) => Promise<void>;
 
+  toggleThreadSelection: (threadId: string, shiftKey?: boolean) => void;
+  selectAllThreads: () => void;
+  clearThreadSelection: () => void;
+  bulkUpdateSelectedFlags: (patch: MessageFlagPatch) => Promise<void>;
+  bulkApplyLabelToSelected: (labelId: string) => Promise<void>;
+
+  refreshM1Meta: () => Promise<void>;
+  saveLabel: (input: LabelInput) => Promise<void>;
+  deleteLabel: (labelId: string) => Promise<void>;
+  setThreadLabels: (threadId: string, labelIds: string[]) => Promise<void>;
+  dismissFollowUp: (followUpId: string) => Promise<void>;
+  snoozeFollowUp: (followUpId: string, days?: number) => Promise<void>;
+  sendScheduledNow: (scheduledId: string) => Promise<void>;
+  rescheduleScheduled: (scheduledId: string, newSendAtIso: string) => Promise<void>;
+  cancelScheduledItem: (scheduledId: string) => Promise<void>;
+  editScheduledInComposer: (item: ScheduledSend) => Promise<void>;
+  retryOutboxItem: (mutationId: string) => Promise<void>;
+  discardOutboxItem: (mutationId: string) => Promise<void>;
+  saveSignature: (input: EmailSignatureInput) => Promise<void>;
+  deleteSignature: (signatureId: string) => Promise<void>;
+  saveTemplate: (input: EmailTemplateInput) => Promise<void>;
+  deleteTemplate: (templateId: string) => Promise<void>;
+  refreshPeople: (query?: string) => Promise<void>;
+  saveContact: (input: ContactInput) => Promise<void>;
+  deleteContact: (contactId: string) => Promise<void>;
+  toggleVip: (email: string, isVip: boolean, fallbackName?: string) => Promise<void>;
+  openPopout: (request: PopoutRequest) => Promise<void>;
+  receiveUndoSendQueued: (ev: UndoSendQueuedEvent) => void;
+
   refreshThreads: () => Promise<void>;
-  selectThread: (threadId: string | null, opts?: { allowRemoteImages?: boolean }) => Promise<void>;
+  selectThread: (
+    threadId: string | null,
+    opts?: { allowRemoteImages?: boolean; markRead?: boolean }
+  ) => Promise<void>;
   resumeDraftInComposer: (threadId: string) => Promise<void>;
   loadRemoteImagesForActiveThread: () => Promise<void>;
   trustSender: (email: string, trusted: boolean) => Promise<void>;
@@ -238,15 +297,26 @@ const initialBaseState = {
   folders: [] as Folder[],
   calendars: [] as Calendar[],
   senders: [] as SenderSummary[],
+  people: [] as PersonSummary[],
+  labels: [] as Label[],
+  signatures: [] as EmailSignature[],
+  templates: [] as EmailTemplate[],
+  followUps: [] as FollowUp[],
+  scheduledSends: [] as ScheduledSend[],
+  outboxMutations: [] as OutboxMutation[],
   settings: DEFAULT_SETTINGS,
   smartView: 'unified_inbox' as MailSmartView,
   selectedFolderId: null as string | null,
+  selectedLabelId: null as string | null,
   selectedAccountIds: [] as string[],
+  selectedThreadIds: [] as string[],
+  lastSelectedThreadId: null as string | null,
   filterMode: 'all' as MailFilterMode,
   inlineSearch: '',
   threads: [] as ThreadSummary[],
   activeThreadId: null as string | null,
   activeMessages: [] as SanitizedMessage[],
+  activeThreadLabels: [] as Label[],
   allowRemoteImagesForThread: false,
   calendarMode: 'week' as CalendarViewMode,
   calendarAnchorDate: toDateKey(new Date()),
@@ -281,16 +351,50 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const api = window.meridian;
     if (!api) return;
 
-    const [accounts, folders, calendars, settings, senders] = await Promise.all([
+    const [
+      accounts,
+      folders,
+      calendars,
+      settings,
+      senders,
+      labels,
+      signatures,
+      templates,
+      followUps,
+      scheduledSends,
+      outboxMutations,
+      people
+    ] = await Promise.all([
       api.listAccounts(),
       api.listFolders(),
       api.listCalendars(),
       api.getSettings(),
-      api.listSenders()
+      api.listSenders(),
+      api.listLabels?.() ?? Promise.resolve([]),
+      api.listSignatures?.() ?? Promise.resolve([]),
+      api.listTemplates?.() ?? Promise.resolve([]),
+      api.listFollowUps?.() ?? Promise.resolve([]),
+      api.listScheduledSends?.() ?? Promise.resolve([]),
+      api.listOutboxMutations?.() ?? Promise.resolve([]),
+      api.listPeople?.() ?? Promise.resolve([])
     ]);
 
     applyThemeClass(settings.theme);
-    set({ accounts, folders, calendars, settings, senders, initialized: true });
+    set({
+      accounts,
+      folders,
+      calendars,
+      settings,
+      senders,
+      labels,
+      signatures,
+      templates,
+      followUps,
+      scheduledSends,
+      outboxMutations,
+      people,
+      initialized: true
+    });
 
     await Promise.all([get().refreshThreads(), get().refreshEvents(), get().refreshTodayEvents()]);
 
@@ -302,16 +406,275 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setActiveView: (view) => {
     set({ activeView: view });
-    if (view === 'senders') void get().refreshSenders();
+    if (view === 'senders') {
+      void get().refreshSenders();
+      void get().refreshPeople();
+    }
     if (view === 'calendar' || view === 'split') void get().refreshEvents();
   },
 
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   toggleAgendaRail: () => set((s) => ({ agendaRailOpen: !s.agendaRailOpen })),
 
-  setSmartView: async (smartView, folderId = null) => {
-    set({ smartView, selectedFolderId: folderId, activeView: get().activeView === 'split' ? 'split' : 'mail' });
+  setSmartView: async (smartView, folderId = null, labelId = null) => {
+    set({
+      smartView,
+      selectedFolderId: folderId,
+      selectedLabelId: labelId,
+      selectedThreadIds: [],
+      lastSelectedThreadId: null,
+      activeView: get().activeView === 'split' ? 'split' : 'mail'
+    });
+    if (smartView === 'scheduled') {
+      await get().refreshM1Meta();
+      return;
+    }
     await get().refreshThreads();
+  },
+
+  toggleThreadSelection: (threadId, shiftKey = false) => {
+    const { threads, selectedThreadIds, lastSelectedThreadId } = get();
+    if (shiftKey && lastSelectedThreadId) {
+      const idxA = threads.findIndex((t) => t.threadId === lastSelectedThreadId);
+      const idxB = threads.findIndex((t) => t.threadId === threadId);
+      if (idxA !== -1 && idxB !== -1) {
+        const [start, end] = idxA < idxB ? [idxA, idxB] : [idxB, idxA];
+        const rangeIds = threads.slice(start, end + 1).map((t) => t.threadId);
+        const merged = Array.from(new Set([...selectedThreadIds, ...rangeIds]));
+        set({ selectedThreadIds: merged, lastSelectedThreadId: threadId });
+        return;
+      }
+    }
+    const exists = selectedThreadIds.includes(threadId);
+    const next = exists
+      ? selectedThreadIds.filter((id) => id !== threadId)
+      : [...selectedThreadIds, threadId];
+    set({ selectedThreadIds: next, lastSelectedThreadId: threadId });
+  },
+
+  selectAllThreads: () =>
+    set((s) => ({
+      selectedThreadIds: s.threads.map((t) => t.threadId),
+      lastSelectedThreadId: s.threads[s.threads.length - 1]?.threadId ?? null
+    })),
+
+  clearThreadSelection: () => set({ selectedThreadIds: [], lastSelectedThreadId: null }),
+
+  bulkUpdateSelectedFlags: async (patch) => {
+    const ids = get().selectedThreadIds;
+    if (ids.length === 0) return;
+    if (window.meridian.bulkUpdateThreadFlags) {
+      await window.meridian.bulkUpdateThreadFlags(ids, patch);
+    } else {
+      for (const id of ids) {
+        await window.meridian.updateThreadFlags(id, patch);
+      }
+    }
+    set({ selectedThreadIds: [], lastSelectedThreadId: null });
+    await Promise.all([get().refreshThreads(), get().refreshM1Meta()]);
+    get().pushToast({ tone: 'success', title: `Updated ${ids.length} conversation(s)` });
+  },
+
+  bulkApplyLabelToSelected: async (labelId) => {
+    const ids = get().selectedThreadIds;
+    if (ids.length === 0 || !window.meridian.addLabelToThreads) return;
+    await window.meridian.addLabelToThreads(ids, labelId);
+    set({ selectedThreadIds: [], lastSelectedThreadId: null });
+    await Promise.all([get().refreshThreads(), get().refreshM1Meta()]);
+    get().pushToast({ tone: 'success', title: `Labeled ${ids.length} conversation(s)` });
+  },
+
+  refreshM1Meta: async () => {
+    const api = window.meridian;
+    if (!api) return;
+    const [folders, labels, signatures, templates, followUps, scheduledSends, outboxMutations] =
+      await Promise.all([
+        api.listFolders(),
+        api.listLabels?.() ?? Promise.resolve(get().labels),
+        api.listSignatures?.() ?? Promise.resolve(get().signatures),
+        api.listTemplates?.() ?? Promise.resolve(get().templates),
+        api.listFollowUps?.() ?? Promise.resolve(get().followUps),
+        api.listScheduledSends?.() ?? Promise.resolve(get().scheduledSends),
+        api.listOutboxMutations?.() ?? Promise.resolve(get().outboxMutations)
+      ]);
+    set({ folders, labels, signatures, templates, followUps, scheduledSends, outboxMutations });
+  },
+
+  saveLabel: async (input) => {
+    if (!window.meridian.saveLabel) return;
+    await window.meridian.saveLabel(input);
+    await get().refreshM1Meta();
+    get().pushToast({ tone: 'success', title: `Saved label "${input.name}"` });
+  },
+
+  deleteLabel: async (labelId) => {
+    if (!window.meridian.deleteLabel) return;
+    await window.meridian.deleteLabel(labelId);
+    if (get().selectedLabelId === labelId) {
+      set({ smartView: 'unified_inbox', selectedLabelId: null });
+    }
+    await Promise.all([get().refreshM1Meta(), get().refreshThreads()]);
+  },
+
+  setThreadLabels: async (threadId, labelIds) => {
+    if (!window.meridian.setThreadLabels) return;
+    await window.meridian.setThreadLabels(threadId, labelIds);
+    const updatedLabels =
+      get().activeThreadId === threadId
+        ? get().labels.filter((l) => labelIds.includes(l.id))
+        : get().activeThreadLabels;
+    set({ activeThreadLabels: updatedLabels });
+    await Promise.all([get().refreshM1Meta(), get().refreshThreads()]);
+  },
+
+  dismissFollowUp: async (followUpId) => {
+    if (!window.meridian.dismissFollowUp) return;
+    await window.meridian.dismissFollowUp(followUpId);
+    await Promise.all([get().refreshM1Meta(), get().refreshThreads()]);
+    get().pushToast({ tone: 'info', title: 'Follow-up dismissed' });
+  },
+
+  snoozeFollowUp: async (followUpId, days = 2) => {
+    if (!window.meridian.snoozeFollowUp) return;
+    const nextIso = new Date(Date.now() + days * 86_400_000).toISOString();
+    await window.meridian.snoozeFollowUp(followUpId, nextIso);
+    await Promise.all([get().refreshM1Meta(), get().refreshThreads()]);
+    get().pushToast({ tone: 'info', title: `Follow-up snoozed ${days} days` });
+  },
+
+  sendScheduledNow: async (scheduledId) => {
+    if (!window.meridian.sendScheduledNow) return;
+    await window.meridian.sendScheduledNow(scheduledId);
+    await Promise.all([get().refreshM1Meta(), get().refreshThreads()]);
+    get().pushToast({ tone: 'success', title: 'Scheduled email sent now' });
+  },
+
+  rescheduleScheduled: async (scheduledId, newSendAtIso) => {
+    if (!window.meridian.rescheduleScheduledSend) return;
+    await window.meridian.rescheduleScheduledSend(scheduledId, newSendAtIso);
+    await get().refreshM1Meta();
+    get().pushToast({ tone: 'success', title: 'Scheduled send updated' });
+  },
+
+  cancelScheduledItem: async (scheduledId) => {
+    if (!window.meridian.cancelScheduledSend) return;
+    const res = await window.meridian.cancelScheduledSend(scheduledId);
+    await get().refreshM1Meta();
+    get().pushToast({
+      tone: res.cancelled ? 'info' : 'warning',
+      title: res.cancelled ? 'Scheduled send cancelled' : 'Email was already sent'
+    });
+  },
+
+  editScheduledInComposer: async (item) => {
+    const res = await window.meridian.cancelScheduledSend?.(item.id);
+    await get().refreshM1Meta();
+    if (res && !res.cancelled) {
+      get().pushToast({ tone: 'warning', title: 'Email was already sent' });
+      return;
+    }
+    get().openComposer({
+      accountId: item.payload.accountId,
+      to: item.payload.to.map((r) => r.email).join(', '),
+      cc: (item.payload.cc ?? []).map((r) => r.email).join(', '),
+      bcc: (item.payload.bcc ?? []).map((r) => r.email).join(', '),
+      subject: item.payload.subject,
+      bodyText: item.payload.bodyText,
+      bodyHtml: item.payload.bodyHtml,
+      inReplyToThreadId: item.payload.inReplyToThreadId,
+      draftId: item.payload.draftId,
+      attachments: item.payload.attachments?.map((a) => ({
+        filename: a.filename,
+        path: a.path,
+        sizeBytes: 0
+      })),
+      skipAutoSignature: true,
+      mode: 'new'
+    });
+  },
+
+  retryOutboxItem: async (mutationId) => {
+    if (!window.meridian.retryOutboxMutation) return;
+    await window.meridian.retryOutboxMutation(mutationId);
+    await get().refreshM1Meta();
+    get().pushToast({ tone: 'info', title: 'Retried sync mutation' });
+  },
+
+  discardOutboxItem: async (mutationId) => {
+    if (!window.meridian.discardOutboxMutation) return;
+    await window.meridian.discardOutboxMutation(mutationId);
+    await get().refreshM1Meta();
+    get().pushToast({ tone: 'info', title: 'Sync mutation discarded' });
+  },
+
+  saveSignature: async (input) => {
+    if (!window.meridian.saveSignature) return;
+    await window.meridian.saveSignature(input);
+    await get().refreshM1Meta();
+    get().pushToast({ tone: 'success', title: 'Signature saved' });
+  },
+
+  deleteSignature: async (signatureId) => {
+    if (!window.meridian.deleteSignature) return;
+    await window.meridian.deleteSignature(signatureId);
+    await get().refreshM1Meta();
+  },
+
+  saveTemplate: async (input) => {
+    if (!window.meridian.saveTemplate) return;
+    await window.meridian.saveTemplate(input);
+    await get().refreshM1Meta();
+    get().pushToast({ tone: 'success', title: 'Template saved' });
+  },
+
+  deleteTemplate: async (templateId) => {
+    if (!window.meridian.deleteTemplate) return;
+    await window.meridian.deleteTemplate(templateId);
+    await get().refreshM1Meta();
+  },
+
+  refreshPeople: async (query) => {
+    if (!window.meridian.listPeople) return;
+    const people = await window.meridian.listPeople(query);
+    set({ people });
+  },
+
+  saveContact: async (input) => {
+    if (!window.meridian.saveContact) return;
+    await window.meridian.saveContact(input);
+    await Promise.all([get().refreshPeople(), get().refreshThreads()]);
+    get().pushToast({ tone: 'success', title: `Saved contact ${input.name}` });
+  },
+
+  deleteContact: async (contactId) => {
+    if (!window.meridian.deleteContact) return;
+    await window.meridian.deleteContact(contactId);
+    await Promise.all([get().refreshPeople(), get().refreshThreads()]);
+  },
+
+  toggleVip: async (email, isVip, fallbackName) => {
+    if (!window.meridian.toggleVip) return;
+    await window.meridian.toggleVip(email, isVip, fallbackName);
+    await Promise.all([get().refreshPeople(), get().refreshThreads()]);
+    get().pushToast({
+      tone: 'success',
+      title: isVip ? `Marked ${fallbackName || email} as VIP` : `Removed VIP for ${fallbackName || email}`
+    });
+  },
+
+  openPopout: async (request) => {
+    await window.meridian.openPopout?.(request);
+  },
+
+  receiveUndoSendQueued: (ev) => {
+    const delayMs = Math.max(1000, new Date(ev.sendAt).getTime() - Date.now());
+    set({ pendingUndoSend: ev });
+    if (undoDismissTimer) clearTimeout(undoDismissTimer);
+    undoDismissTimer = setTimeout(() => {
+      if (get().pendingUndoSend?.id === ev.id) {
+        set({ pendingUndoSend: null });
+      }
+    }, delayMs);
   },
 
   toggleAccountFilter: async (accountId) => {
@@ -343,6 +706,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const threads = await window.meridian.listThreads({
       smartView: s.smartView,
       folderId: s.selectedFolderId ?? undefined,
+      labelId: s.selectedLabelId ?? undefined,
       accountIds: s.selectedAccountIds.length > 0 ? s.selectedAccountIds : undefined,
       filterMode: s.filterMode,
       search: s.inlineSearch || undefined
@@ -352,20 +716,32 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   selectThread: async (threadId, opts) => {
     if (!threadId) {
-      set({ activeThreadId: null, activeMessages: [], allowRemoteImagesForThread: false });
+      set({
+        activeThreadId: null,
+        activeMessages: [],
+        activeThreadLabels: [],
+        allowRemoteImagesForThread: false
+      });
       return;
     }
     const allowRemote = Boolean(opts?.allowRemoteImages);
-    const msgs = await window.meridian.getThread(threadId, { allowRemoteImages: allowRemote });
+    const shouldMarkRead = opts?.markRead !== false;
+    const [msgs, fetchedLabels] = await Promise.all([
+      window.meridian.getThread(threadId, { allowRemoteImages: allowRemote }),
+      window.meridian.getThreadLabels
+        ? window.meridian.getThreadLabels(threadId)
+        : Promise.resolve(get().threads.find((t) => t.threadId === threadId)?.labels ?? [])
+    ]);
     set({
       activeThreadId: threadId,
       activeMessages: msgs,
+      activeThreadLabels: fetchedLabels,
       allowRemoteImagesForThread: allowRemote
     });
 
-    if (msgs.some((m) => !m.isRead)) {
+    if (shouldMarkRead && msgs.some((m) => !m.isRead)) {
       await window.meridian.updateThreadFlags(threadId, { isRead: true });
-      await get().refreshThreads();
+      await Promise.all([get().refreshThreads(), get().refreshM1Meta()]);
     }
   },
 
@@ -383,6 +759,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       bodyHtml: draftMsg.bodyHtml,
       draftId: draftMsg.id,
       inReplyToThreadId: draftMsg.threadId.startsWith('draft-') ? undefined : draftMsg.threadId,
+      skipAutoSignature: true,
       mode: 'new'
     });
   },
@@ -400,7 +777,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       await get().selectThread(activeId, { allowRemoteImages: trusted });
     }
     if (get().activeView === 'senders') {
-      await get().refreshSenders();
+      await Promise.all([get().refreshSenders(), get().refreshPeople()]);
     }
     get().pushToast({
       tone: 'success',
@@ -575,6 +952,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         inReplyToThreadId: draft?.inReplyToThreadId,
         draftId: draft?.draftId,
         attachments: draft?.attachments,
+        followUpDays: draft?.followUpDays,
+        activeSignatureId: draft?.activeSignatureId,
+        skipAutoSignature: draft?.skipAutoSignature,
         mode: draft?.mode ?? 'new'
       }
     });
@@ -586,8 +966,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const delaySec = get().settings.undoSendSeconds ?? 0;
 
     if (opts?.sendAtIso && window.meridian.scheduleSend) {
-      await window.meridian.scheduleSend(input, opts.sendAtIso);
+      await window.meridian.scheduleSend(input, opts.sendAtIso, { isUndoGrace: false });
       set({ composerDraft: null });
+      await get().refreshM1Meta();
       get().pushToast({
         tone: 'success',
         title: 'Email scheduled',
@@ -598,7 +979,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     if (!opts?.immediate && delaySec > 0 && window.meridian.scheduleSend) {
       const sendAt = new Date(Date.now() + delaySec * 1000).toISOString();
-      const queued = await window.meridian.scheduleSend(input, sendAt);
+      const queued = await window.meridian.scheduleSend(input, sendAt, { isUndoGrace: true });
       set({
         composerDraft: null,
         pendingUndoSend: {
@@ -619,7 +1000,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     await window.meridian.sendMail(input);
     set({ composerDraft: null });
-    await get().refreshThreads();
+    await Promise.all([get().refreshThreads(), get().refreshM1Meta()]);
     get().pushToast({ tone: 'success', title: 'Email sent' });
   },
 
@@ -645,6 +1026,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           path: a.path,
           sizeBytes: 0
         })),
+        skipAutoSignature: true,
         mode: 'new'
       });
       get().pushToast({ tone: 'info', title: 'Send cancelled — returned to composer' });

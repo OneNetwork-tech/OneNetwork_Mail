@@ -4,9 +4,16 @@ import type {
   Account,
   AppSettings,
   Calendar,
+  EmailSignature,
+  EmailTemplate,
   ExpandedEventOccurrence,
   Folder,
+  FollowUp,
+  Label,
+  OutboxMutation,
+  PersonSummary,
   SanitizedMessage,
+  ScheduledSend,
   SenderSummary,
   ThreadSummary
 } from '../../src/shared/types';
@@ -70,7 +77,12 @@ export const SAMPLE_THREADS: ThreadSummary[] = [
     snoozedUntil: null,
     hasAttachments: false,
     hasInvite: true,
-    latestMessageId: 'm-1'
+    latestMessageId: 'm-1',
+    isVip: true,
+    labels: [{ id: 'lbl-vip', name: 'VIP Clients', color: '#f59e0b', createdAt: '2026-12-16T08:00:00.000Z' }],
+    followUpId: 'fu-1',
+    followUpStatus: 'due',
+    followUpRemindAt: '2026-12-16T08:00:00.000Z'
   },
   {
     threadId: 't-2',
@@ -252,6 +264,117 @@ export const DEFAULT_TEST_SETTINGS: AppSettings = {
   aiApiKeyConfigured: false
 };
 
+export const SAMPLE_LABELS: Label[] = [
+  { id: 'lbl-vip', name: 'VIP Clients', color: '#f59e0b', threadCount: 1, createdAt: '2026-12-16T08:00:00.000Z' },
+  { id: 'lbl-fin', name: 'Finance', color: '#10b981', threadCount: 0, createdAt: '2026-12-16T08:00:00.000Z' }
+];
+
+export const SAMPLE_SIGNATURES: EmailSignature[] = [
+  {
+    id: 'sig-work',
+    accountId: 'acc-work',
+    name: 'Northstar Default',
+    html: '<p><strong>Alex Rivera</strong><br/>Northstar</p>',
+    isDefault: true,
+    updatedAt: '2026-12-16T08:00:00.000Z'
+  },
+  {
+    id: 'sig-personal',
+    accountId: 'acc-personal',
+    name: 'Personal Sig',
+    html: '<p>Best,<br/>Alex R.</p>',
+    isDefault: true,
+    updatedAt: '2026-12-16T08:00:00.000Z'
+  }
+];
+
+export const SAMPLE_TEMPLATES: EmailTemplate[] = [
+  {
+    id: 'tpl-followup',
+    name: 'Friendly Follow-Up',
+    shortcut: 'followup',
+    subject: 'Quick follow-up',
+    bodyText: 'Just floating this back to the top of your inbox.',
+    bodyHtml: '<p>Just floating this back to the top of your inbox.</p>',
+    updatedAt: '2026-12-16T08:00:00.000Z'
+  }
+];
+
+export const SAMPLE_FOLLOWUPS: FollowUp[] = [
+  {
+    id: 'fu-1',
+    accountId: 'acc-work',
+    threadId: 't-1',
+    messageId: 'm-1',
+    subject: 'Q1 Roadmap Kickoff Invite',
+    recipientEmail: 'elena@northstar.io',
+    remindAt: '2026-12-16T08:00:00.000Z',
+    status: 'due',
+    createdAt: '2026-12-14T08:00:00.000Z'
+  }
+];
+
+export const SAMPLE_SCHEDULED: ScheduledSend[] = [
+  {
+    id: 'sched-queued-1',
+    accountId: 'acc-work',
+    sendAt: '2026-12-28T09:00:00.000Z',
+    status: 'pending',
+    payload: {
+      accountId: 'acc-work',
+      to: [{ email: 'elena@northstar.io' }],
+      subject: 'Board Update Draft',
+      bodyText: 'See attached numbers.',
+      bodyHtml: '<p>See attached numbers.</p>'
+    },
+    lastError: null,
+    createdAt: '2026-12-27T01:00:00.000Z'
+  }
+];
+
+export const SAMPLE_OUTBOX: OutboxMutation[] = [
+  {
+    id: 'out-1',
+    accountId: 'acc-work',
+    entityType: 'mail',
+    action: 'flag_update',
+    payload: { threadId: 't-1', isStarred: true },
+    attempts: 2,
+    lastError: 'Temporary network timeout',
+    nextRetryAt: '2026-12-27T02:00:00.000Z',
+    createdAt: '2026-12-27T01:00:00.000Z'
+  }
+];
+
+export const SAMPLE_PEOPLE: PersonSummary[] = [
+  {
+    email: 'elena@northstar.io',
+    name: 'Elena Vance',
+    messageCount: 4,
+    lastInteractionAt: '2026-12-16T09:00:00.000Z',
+    accountIds: ['acc-work'],
+    isTrusted: false,
+    contactId: 'c-elena',
+    company: 'Northstar',
+    phone: '+1-415-555-0192',
+    notes: 'VP Product',
+    isVip: true
+  },
+  {
+    email: 'news@systemsweekly.dev',
+    name: 'Systems Weekly',
+    messageCount: 1,
+    lastInteractionAt: '2026-12-15T14:00:00.000Z',
+    accountIds: ['acc-personal'],
+    isTrusted: false,
+    contactId: null,
+    company: '',
+    phone: '',
+    notes: '',
+    isVip: false
+  }
+];
+
 export const SAMPLE_SENDERS: SenderSummary[] = [
   {
     email: 'elena@northstar.io',
@@ -299,6 +422,7 @@ export function installMockMeridian(overrides?: Partial<MeridianApi>): MeridianA
       return msgs;
     }),
     updateThreadFlags: vi.fn(async () => {}),
+    bulkUpdateThreadFlags: vi.fn(async (ids) => ({ affected: ids.length })),
     snoozeThread: vi.fn(async () => {}),
     sendMail: vi.fn(async () => ({ messageId: 'sent-1' })),
     scheduleSend: vi.fn(async (input, sendAtIso) => ({
@@ -311,7 +435,73 @@ export function installMockMeridian(overrides?: Partial<MeridianApi>): MeridianA
       createdAt: new Date().toISOString()
     })),
     cancelScheduledSend: vi.fn(async () => ({ cancelled: true })),
-    listScheduledSends: vi.fn(async () => []),
+    listScheduledSends: vi.fn(async () => SAMPLE_SCHEDULED),
+    rescheduleScheduledSend: vi.fn(async () => ({ updated: true })),
+    sendScheduledNow: vi.fn(async () => ({ sent: true })),
+    listOutboxMutations: vi.fn(async () => SAMPLE_OUTBOX),
+    retryOutboxMutation: vi.fn(async () => {}),
+    discardOutboxMutation: vi.fn(async () => {}),
+    listSignatures: vi.fn(async () => SAMPLE_SIGNATURES),
+    saveSignature: vi.fn(async (input) => ({
+      id: input.id ?? 'sig-new',
+      accountId: input.accountId,
+      name: input.name,
+      html: input.html,
+      isDefault: Boolean(input.isDefault),
+      updatedAt: new Date().toISOString()
+    })),
+    deleteSignature: vi.fn(async () => {}),
+    listTemplates: vi.fn(async () => SAMPLE_TEMPLATES),
+    saveTemplate: vi.fn(async (input) => ({
+      id: input.id ?? 'tpl-new',
+      name: input.name,
+      shortcut: input.shortcut.replace(/^\/+/, '').toLowerCase(),
+      subject: input.subject ?? '',
+      bodyHtml: input.bodyHtml,
+      bodyText: input.bodyText,
+      updatedAt: new Date().toISOString()
+    })),
+    deleteTemplate: vi.fn(async () => {}),
+    listFollowUps: vi.fn(async () => SAMPLE_FOLLOWUPS),
+    dismissFollowUp: vi.fn(async () => {}),
+    snoozeFollowUp: vi.fn(async () => {}),
+    listLabels: vi.fn(async () => SAMPLE_LABELS),
+    saveLabel: vi.fn(async (input) => ({
+      id: input.id ?? 'lbl-new',
+      name: input.name,
+      color: input.color,
+      threadCount: 0,
+      createdAt: new Date().toISOString()
+    })),
+    deleteLabel: vi.fn(async () => {}),
+    getThreadLabels: vi.fn(
+      async (threadId) => SAMPLE_THREADS.find((t) => t.threadId === threadId)?.labels ?? []
+    ),
+    setThreadLabels: vi.fn(async () => {}),
+    addLabelToThreads: vi.fn(async () => {}),
+    removeLabelFromThreads: vi.fn(async () => {}),
+    listPeople: vi.fn(async () => SAMPLE_PEOPLE),
+    saveContact: vi.fn(async (input) => ({
+      id: input.id ?? 'c-new',
+      email: input.email.toLowerCase(),
+      name: input.name,
+      company: input.company ?? '',
+      phone: input.phone ?? '',
+      notes: input.notes ?? '',
+      isVip: Boolean(input.isVip),
+      updatedAt: new Date().toISOString()
+    })),
+    deleteContact: vi.fn(async () => {}),
+    toggleVip: vi.fn(async (email, isVip, fallbackName) => ({
+      id: 'c-vip',
+      email: email.toLowerCase(),
+      name: fallbackName ?? email,
+      company: '',
+      phone: '',
+      notes: '',
+      isVip,
+      updatedAt: new Date().toISOString()
+    })),
     unsubscribeMessage: vi.fn(async () => ({
       ok: true,
       method: 'post' as const,
@@ -438,6 +628,8 @@ export function installMockMeridian(overrides?: Partial<MeridianApi>): MeridianA
     windowToggleMaximize: vi.fn(async () => true),
     windowClose: vi.fn(async () => {}),
     windowIsMaximized: vi.fn(async () => false),
+    openPopout: vi.fn(async () => {}),
+    consumePopoutDraft: vi.fn(async () => null),
     importIcs: vi.fn(async () => ({ imported: 1 })),
     exportIcs: vi.fn(async () => ({ icsText: 'BEGIN:VCALENDAR\r\nEND:VCALENDAR' })),
 
@@ -484,6 +676,7 @@ export function installMockMeridian(overrides?: Partial<MeridianApi>): MeridianA
     onMailUpdated: vi.fn(() => () => {}),
     onCalendarUpdated: vi.fn(() => () => {}),
     onTrayAction: vi.fn(() => () => {}),
+    onUndoSendQueued: vi.fn(() => () => {}),
     ...overrides
   };
 

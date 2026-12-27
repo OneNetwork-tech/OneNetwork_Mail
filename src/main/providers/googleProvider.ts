@@ -480,11 +480,23 @@ export class GoogleProvider implements ProviderAdapter {
     return { added };
   }
 
-  async sendMail(ctx: ProviderContext, input: SendMailInput): Promise<{ remoteId?: string }> {
+  async sendMail(
+    ctx: ProviderContext,
+    input: SendMailInput
+  ): Promise<{ remoteId?: string; threadId?: string; messageIdHeader?: string }> {
     const token = await this.ensureAccessToken(ctx);
+    let inReplyToHeader = '';
+    if (input.inReplyToThreadId) {
+      const msgs = ctx.messagesRepo.getThreadMessages(input.inReplyToThreadId);
+      const lastHeader = [...msgs].reverse().find((m) => Boolean(m.messageIdHeader))?.messageIdHeader;
+      if (lastHeader) {
+        inReplyToHeader = `In-Reply-To: ${lastHeader}`;
+      }
+    }
     const rawMime = [
       `To: ${input.to.map((a) => a.email).join(', ')}`,
       input.cc?.length ? `Cc: ${input.cc.map((a) => a.email).join(', ')}` : '',
+      inReplyToHeader,
       `Subject: ${input.subject}`,
       'Content-Type: text/html; charset=utf-8',
       '',
@@ -493,17 +505,28 @@ export class GoogleProvider implements ProviderAdapter {
       .filter(Boolean)
       .join('\r\n');
 
+    const bodyPayload: Record<string, string> = {
+      raw: Buffer.from(rawMime, 'utf8').toString('base64url')
+    };
+    if (
+      input.inReplyToThreadId &&
+      !input.inReplyToThreadId.startsWith('thread-') &&
+      !input.inReplyToThreadId.startsWith('draft-')
+    ) {
+      bodyPayload.threadId = input.inReplyToThreadId;
+    }
+
     const res = await this.fetchImpl('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ raw: Buffer.from(rawMime, 'utf8').toString('base64url') })
+      body: JSON.stringify(bodyPayload)
     });
     if (!res.ok) throw new Error(`Gmail send failed (${res.status})`);
-    const data = (await res.json()) as { id?: string };
-    return { remoteId: data.id };
+    const data = (await res.json()) as { id?: string; threadId?: string };
+    return { remoteId: data.id, threadId: data.threadId };
   }
 
   async rsvpInvite(

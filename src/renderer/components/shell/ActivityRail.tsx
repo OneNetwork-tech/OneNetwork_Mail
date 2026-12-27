@@ -22,7 +22,7 @@ const NAV_ITEMS: Array<{
   { id: 'mail', label: 'Unified Mail', shortcut: 'Ctrl+1', icon: Mail },
   { id: 'calendar', label: 'Unified Calendar', shortcut: 'Ctrl+2', icon: Calendar },
   { id: 'split', label: 'Split Mail + Calendar', shortcut: 'Ctrl+3', icon: Columns2 },
-  { id: 'senders', label: 'Senders Directory', shortcut: '', icon: Users },
+  { id: 'senders', label: 'People & VIPs', shortcut: '', icon: Users },
   { id: 'accounts', label: 'Accounts & Sync', shortcut: '', icon: WalletCards },
   { id: 'settings', label: 'Settings', shortcut: 'Ctrl+,', icon: Settings }
 ];

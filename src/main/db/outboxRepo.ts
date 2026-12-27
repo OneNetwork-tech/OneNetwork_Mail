@@ -62,6 +62,23 @@ export class OutboxRepo {
     return rows.map(mapOutbox);
   }
 
+  listAll(): OutboxMutation[] {
+    const rows = this.db
+      .prepare('SELECT * FROM outbox_mutations ORDER BY created_at DESC')
+      .all() as unknown as OutboxRow[];
+    return rows.map(mapOutbox);
+  }
+
+  retryNow(id: string, nowIso = new Date().toISOString()): void {
+    this.db
+      .prepare('UPDATE outbox_mutations SET next_retry_at = ? WHERE id = ?')
+      .run(nowIso, id);
+  }
+
+  deleteMutation(id: string): void {
+    this.db.prepare('DELETE FROM outbox_mutations WHERE id = ?').run(id);
+  }
+
   markSucceeded(id: string): void {
     this.db.prepare('DELETE FROM outbox_mutations WHERE id = ?').run(id);
   }

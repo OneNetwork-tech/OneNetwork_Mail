@@ -234,6 +234,69 @@ export function runMigrations(db: DatabaseSync): void {
     );
 
     CREATE INDEX IF NOT EXISTS idx_scheduled_sends_due ON scheduled_sends(status, send_at);
+
+    CREATE TABLE IF NOT EXISTS email_signatures (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      html TEXT NOT NULL,
+      is_default INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_signatures_account ON email_signatures(account_id);
+
+    CREATE TABLE IF NOT EXISTS email_templates (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      shortcut TEXT NOT NULL UNIQUE,
+      subject TEXT NOT NULL DEFAULT '',
+      body_html TEXT NOT NULL,
+      body_text TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS follow_ups (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      thread_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      recipient_email TEXT NOT NULL,
+      remind_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_follow_ups_status_remind ON follow_ups(status, remind_at);
+    CREATE INDEX IF NOT EXISTS idx_follow_ups_thread ON follow_ups(thread_id);
+
+    CREATE TABLE IF NOT EXISTS labels (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      color TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS thread_labels (
+      thread_id TEXT NOT NULL,
+      label_id TEXT NOT NULL REFERENCES labels(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (thread_id, label_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_thread_labels_label ON thread_labels(label_id);
+
+    CREATE TABLE IF NOT EXISTS contacts (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      company TEXT NOT NULL DEFAULT '',
+      phone TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      is_vip INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
   `);
 
   const ensureColumn = (table: string, col: string, definition: string): void => {
