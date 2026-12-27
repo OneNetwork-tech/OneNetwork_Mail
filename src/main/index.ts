@@ -1,8 +1,13 @@
-import { app, BrowserWindow, Notification, shell } from 'electron';
+import { app, BrowserWindow, Menu, Notification, shell } from 'electron';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { IPC_EVENTS } from '../shared/ipc';
 import type { Account, PopoutRequest } from '../shared/types';
+import {
+  getWindowChromeOptions,
+  resolveDatabasePathWithMigration,
+  syncLinuxAutostart
+} from './platform';
 import { openDatabase } from './db/database';
 import { runMigrations } from './db/migrations';
 import { AccountsRepo } from './db/accountsRepo';
@@ -32,7 +37,7 @@ import { SyncManager } from './sync/syncManager';
 import { dispatchSendMail, registerIpcHandlers } from './ipc/handlers';
 import { createAppTray } from './tray';
 
-app.setAppUserModelId('com.meridian.desktop');
+app.setAppUserModelId('com.onenetwork.mail');
 
 let mainWindow: BrowserWindow | null = null;
 const popoutWindows = new Set<BrowserWindow>();
@@ -91,7 +96,7 @@ function createPopoutWindow(routeHash: string, title: string, width = 820, heigh
     minWidth: 560,
     minHeight: 460,
     show: false,
-    frame: false,
+    ...getWindowChromeOptions(process.platform),
     title,
     backgroundColor: '#090d16',
     icon: iconPath,
@@ -122,15 +127,43 @@ function createPopoutWindow(routeHash: string, title: string, width = 820, heigh
 }
 
 function resolveAppIconPath(): string | undefined {
+  const preferred =
+    process.platform === 'win32'
+      ? ['icon.ico', 'icon.png']
+      : process.platform === 'darwin'
+        ? ['icon.icns', 'icon.png']
+        : ['icon.png', 'icon.ico'];
   const candidates = [
-    join(app.getAppPath(), 'build', 'icon.ico'),
-    join(app.getAppPath(), 'build', 'icon.png'),
-    join(__dirname, '../../build/icon.ico')
+    ...preferred.map((f) => join(app.getAppPath(), 'build', f)),
+    ...preferred.map((f) => join(__dirname, '../../build', f))
   ];
   return candidates.find((p) => existsSync(p));
 }
 
-function createMainWindow(): BrowserWindow {
+function installMacAppMenu(): void {
+  if (process.platform !== 'darwin') return;
+  const menu = Menu.buildFromTemplate([
+    {
+      label: 'OneNetwork Mail',
+      submenu: [
+        { role: 'about' },
+        { type: 'separator' },
+        { role: 'services' },
+        { type: 'separator' },
+        { role: 'hide' },
+        { role: 'hideOthers' },
+        { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' }
+      ]
+    },
+    { role: 'editMenu' },
+    { role: 'windowMenu' }
+  ]);
+  Menu.setApplicationMenu(menu);
+}
+
+function createMainWindow(startHidden = false): BrowserWindow {
   const iconPath = resolveAppIconPath();
   const win = new BrowserWindow({
     width: 1440,
@@ -138,8 +171,8 @@ function createMainWindow(): BrowserWindow {
     minWidth: 1024,
     minHeight: 680,
     show: false,
-    frame: false,
-    title: 'Meridian — Unified Mail & Calendar',
+    ...getWindowChromeOptions(process.platform),
+    title: 'OneNetwork Mail — Unified Mail & Calendar',
     backgroundColor: '#090d16',
     icon: iconPath,
     webPreferences: {
@@ -152,7 +185,9 @@ function createMainWindow(): BrowserWindow {
   });
 
   win.on('ready-to-show', () => {
-    win.show();
+    if (!startHidden) {
+      win.show();
+    }
   });
 
   win.on('maximize', () => {
@@ -188,7 +223,8 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
-    const dbPath = join(app.getPath('userData'), 'meridian.sqlite');
+    installMacAppMenu();
+    const { dbPath } = resolveDatabasePathWithMigration(app.getPath('userData'));
     const db = openDatabase(dbPath);
     runMigrations(db);
 
@@ -348,11 +384,16 @@ if (!gotSingleInstanceLock) {
       openPopoutWindow: (request: PopoutRequest) => {
         if (request.kind === 'composer') {
           const token = popoutDraftStore.put(request.draft ?? {});
-          createPopoutWindow(`#popout/composer/${encodeURIComponent(token)}`, 'Compose — Meridian', 780, 680);
+          createPopoutWindow(
+            `#popout/composer/${encodeURIComponent(token)}`,
+            'Compose — OneNetwork Mail',
+            780,
+            680
+          );
         } else {
           createPopoutWindow(
             `#popout/thread/${encodeURIComponent(request.threadId)}`,
-            'Message — Meridian',
+            'Message — OneNetwork Mail',
             860,
             720
           );
@@ -365,9 +406,15 @@ if (!gotSingleInstanceLock) {
       },
       onSettingsChanged: ({ closeToTray, startWithWindows }) => {
         closeToTrayEnabled = closeToTray;
-        if (startWithWindows !== undefined && process.platform === 'win32') {
+        if (startWithWindows !== undefined) {
           try {
-            app.setLoginItemSettings({ openAtLogin: startWithWindows });
+            if (process.platform === 'win32' || process.platform === 'darwin') {
+              app.setLoginItemSettings({ openAtLogin: startWithWindows });
+            } else if (process.platform === 'linux') {
+              syncLinuxAutostart(startWithWindows, {
+                execPath: process.env.APPIMAGE || process.execPath
+              });
+            }
           } catch {
             // Ignore in unsupported dev shells
           }
@@ -377,7 +424,8 @@ if (!gotSingleInstanceLock) {
       notifyCalendarUpdated: () => broadcast(IPC_EVENTS.CALENDAR_UPDATED)
     });
 
-    mainWindow = createMainWindow();
+    const startHidden = process.argv.includes('--hidden') && closeToTrayEnabled;
+    mainWindow = createMainWindow(startHidden);
     createAppTray({
       getWindow: () => mainWindow,
       onSyncNow: () => void syncManager.syncAll(),

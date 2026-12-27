@@ -37,14 +37,14 @@ export function AppLockOverlay(): React.ReactElement | null {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Meridian App Lock"
+        aria-label="OneNetwork Mail App Lock"
         className="w-full max-w-sm rounded-2xl border border-indigo-500/30 p-6 shadow-2xl"
         style={{ backgroundColor: 'var(--bg-panel)' }}
       >
         <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-600/20 text-indigo-400">
           <Lock className="h-6 w-6" />
         </div>
-        <h1 className="mt-4 text-center text-base font-semibold">Meridian is Locked</h1>
+        <h1 className="mt-4 text-center text-base font-semibold">OneNetwork Mail is Locked</h1>
         <p className="mt-1 text-center text-xs text-slate-400">
           Enter your App Lock PIN to resume access to your mail and calendars.
         </p>

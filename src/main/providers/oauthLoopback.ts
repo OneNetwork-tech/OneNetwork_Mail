@@ -137,7 +137,7 @@ export async function runOAuthLoopbackFlow(config: OAuthFlowConfig): Promise<OAu
 
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
           res.end(
-            '<html><body style="font-family:system-ui;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0"><div style="text-align:center"><h2>Meridian Connected</h2><p>You can close this browser tab and return to Meridian.</p></div></body></html>',
+            '<html><body style="font-family:system-ui;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0"><div style="text-align:center"><h2>OneNetwork Mail Connected</h2><p>You can close this browser tab and return to OneNetwork Mail.</p></div></body></html>',
             () => {
               const tokens: OAuthTokens = {
                 accessToken: data.access_token!,

@@ -202,6 +202,7 @@ export interface MessageFlagPatch {
 }
 
 export interface MeridianApi {
+  platform?: NodeJS.Platform;
   listAccounts(): Promise<Account[]>;
   saveAccount(input: AccountInput): Promise<Account>;
   deleteAccount(accountId: string): Promise<void>;

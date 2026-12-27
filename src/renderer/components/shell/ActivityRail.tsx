@@ -49,10 +49,10 @@ export function ActivityRail(): React.ReactElement {
     >
       <div className="flex flex-col items-center gap-2">
         <div
-          title="Meridian"
-          className="mb-2 flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-sm font-bold text-white shadow-sm shadow-indigo-500/30"
+          title="OneNetwork Mail"
+          className="mb-2 flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-sky-500 text-xs font-bold tracking-tight text-white shadow-sm shadow-indigo-500/30"
         >
-          M
+          ON
         </div>
 
         <button

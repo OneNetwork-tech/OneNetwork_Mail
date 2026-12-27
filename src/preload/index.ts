@@ -8,6 +8,7 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
 }
 
 const api: MeridianApi = {
+  platform: process.platform,
   listAccounts: () => ipcRenderer.invoke(IPC_CHANNELS.ACCOUNTS_LIST),
   saveAccount: (input) => ipcRenderer.invoke(IPC_CHANNELS.ACCOUNTS_SAVE, input),
   deleteAccount: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.ACCOUNTS_DELETE, accountId),

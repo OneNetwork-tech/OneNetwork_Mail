@@ -32,7 +32,7 @@ function buildTrayIcon(): Electron.NativeImage {
 
 export function createAppTray(options: TrayOptions): Tray {
   const tray = new Tray(buildTrayIcon());
-  tray.setToolTip('Meridian — Unified Mail & Calendar');
+  tray.setToolTip('OneNetwork Mail — Unified Mail & Calendar');
 
   const showAndSend = (action?: TrayAction): void => {
     const win = options.getWindow();
@@ -46,7 +46,7 @@ export function createAppTray(options: TrayOptions): Tray {
   };
 
   const menu = Menu.buildFromTemplate([
-    { label: 'Open Meridian', click: () => showAndSend() },
+    { label: 'Open OneNetwork Mail', click: () => showAndSend() },
     { type: 'separator' },
     { label: 'New Email', click: () => showAndSend('compose') },
     { label: 'New Event', click: () => showAndSend('new_event') },
@@ -59,7 +59,7 @@ export function createAppTray(options: TrayOptions): Tray {
       }
     },
     { type: 'separator' },
-    { label: 'Quit Meridian', click: () => options.onQuit() }
+    { label: 'Quit OneNetwork Mail', click: () => options.onQuit() }
   ]);
 
   tray.setContextMenu(menu);

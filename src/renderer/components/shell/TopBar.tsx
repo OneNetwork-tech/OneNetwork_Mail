@@ -38,6 +38,7 @@ export function TopBar(): React.ReactElement {
   const lockApp = useAppStore((s) => s.lockApp);
   const isWindowMaximized = useAppStore((s) => s.isWindowMaximized);
   const setWindowMaximized = useAppStore((s) => s.setWindowMaximized);
+  const isMac = typeof window !== 'undefined' && window.meridian?.platform === 'darwin';
 
   // Count strictly today's schedule overlaps
   const conflictCount = todayEvents.filter(
@@ -46,7 +47,9 @@ export function TopBar(): React.ReactElement {
 
   return (
     <header
-      className="meridian-drag flex h-12 shrink-0 items-center justify-between border-b pl-3 pr-1.5 select-none"
+      className={`meridian-drag flex h-12 shrink-0 items-center justify-between border-b pr-1.5 select-none ${
+        isMac ? 'pl-20' : 'pl-3'
+      }`}
       style={{ backgroundColor: 'var(--bg-sidebar)' }}
     >
       <div className="meridian-no-drag flex items-center gap-2">
@@ -61,7 +64,7 @@ export function TopBar(): React.ReactElement {
             <PanelLeft className="h-4 w-4" />
           </button>
         )}
-        <span className="text-sm font-semibold tracking-tight">Meridian</span>
+        <span className="text-sm font-semibold tracking-tight">OneNetwork Mail</span>
         {conflictCount > 0 && (
           <span className="ml-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-400">
             {conflictCount} schedule overlap{conflictCount > 1 ? 's' : ''} today
@@ -105,13 +108,13 @@ export function TopBar(): React.ReactElement {
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
-          title="Command Palette (Ctrl+K)"
+          title={isMac ? 'Command Palette (⌘K)' : 'Command Palette (Ctrl+K)'}
           aria-label="Command Palette"
           className="flex h-8 items-center gap-1 rounded-lg border px-2 text-xs text-slate-400 hover:border-indigo-500/50 hover:text-slate-200"
           style={{ backgroundColor: 'var(--bg-panel)' }}
         >
           <Command className="h-3.5 w-3.5" />
-          <span className="text-[10px]">Ctrl+K</span>
+          <span className="text-[10px]">{isMac ? '⌘K' : 'Ctrl+K'}</span>
         </button>
 
         {activeView === 'mail' && (
@@ -142,43 +145,45 @@ export function TopBar(): React.ReactElement {
           </button>
         )}
 
-        {/* Native Windows Frameless Controls */}
-        <div className="ml-2 flex items-center border-l pl-2">
-          <button
-            type="button"
-            aria-label="Minimize window"
-            onClick={() => void window.meridian?.windowMinimize?.()}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-500/15 hover:text-slate-100"
-          >
-            <Minus className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            aria-label={isWindowMaximized ? 'Restore window' : 'Maximize window'}
-            onClick={() => {
-              void window.meridian?.windowToggleMaximize?.().then((maximized) => {
-                if (typeof maximized === 'boolean') {
-                  setWindowMaximized(maximized);
-                }
-              });
-            }}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-500/15 hover:text-slate-100"
-          >
-            {isWindowMaximized ? (
-              <Copy className="h-3 w-3" />
-            ) : (
-              <Square className="h-3 w-3" />
-            )}
-          </button>
-          <button
-            type="button"
-            aria-label="Close window"
-            onClick={() => void window.meridian?.windowClose?.()}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-600 hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+        {/* Native Frameless Controls (Windows & Linux; macOS uses native traffic lights) */}
+        {!isMac && (
+          <div className="ml-2 flex items-center border-l pl-2">
+            <button
+              type="button"
+              aria-label="Minimize window"
+              onClick={() => void window.meridian?.windowMinimize?.()}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-500/15 hover:text-slate-100"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label={isWindowMaximized ? 'Restore window' : 'Maximize window'}
+              onClick={() => {
+                void window.meridian?.windowToggleMaximize?.().then((maximized) => {
+                  if (typeof maximized === 'boolean') {
+                    setWindowMaximized(maximized);
+                  }
+                });
+              }}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-500/15 hover:text-slate-100"
+            >
+              {isWindowMaximized ? (
+                <Copy className="h-3 w-3" />
+              ) : (
+                <Square className="h-3 w-3" />
+              )}
+            </button>
+            <button
+              type="button"
+              aria-label="Close window"
+              onClick={() => void window.meridian?.windowClose?.()}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-600 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
       </div>
     </header>
   );
