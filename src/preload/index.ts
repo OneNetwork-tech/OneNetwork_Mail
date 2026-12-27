@@ -128,11 +128,13 @@ const api: MeridianApi = {
   listOooConfigs: () => ipcRenderer.invoke(IPC_CHANNELS.OOO_LIST),
   saveOooConfig: (input) => ipcRenderer.invoke(IPC_CHANNELS.OOO_SAVE, input),
 
-  setAppLockPin: (pin, idleMinutes) =>
-    ipcRenderer.invoke(IPC_CHANNELS.SECURITY_SET_PIN, pin, idleMinutes),
+  setAppLockPin: (pin, idleMinutes, currentPin) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SECURITY_SET_PIN, pin, idleMinutes, currentPin),
   disableAppLockPin: (currentPin) =>
     ipcRenderer.invoke(IPC_CHANNELS.SECURITY_DISABLE_PIN, currentPin),
   verifyAppLockPin: (pin) => ipcRenderer.invoke(IPC_CHANNELS.SECURITY_VERIFY_PIN, pin),
+  lockApp: () => ipcRenderer.invoke(IPC_CHANNELS.SECURITY_LOCK),
+  getAppLockStatus: () => ipcRenderer.invoke(IPC_CHANNELS.SECURITY_STATUS),
   exportEncryptedBackup: (password) => ipcRenderer.invoke(IPC_CHANNELS.BACKUP_EXPORT, password),
   restoreEncryptedBackup: (password) => ipcRenderer.invoke(IPC_CHANNELS.BACKUP_RESTORE, password),
   getAppVersion: () => ipcRenderer.invoke(IPC_CHANNELS.APP_GET_VERSION),
@@ -169,7 +171,8 @@ const api: MeridianApi = {
   onCalendarUpdated: (cb) => subscribe(IPC_EVENTS.CALENDAR_UPDATED, () => cb()),
   onTrayAction: (cb) => subscribe(IPC_EVENTS.TRAY_ACTION, cb),
   onUndoSendQueued: (cb) => subscribe(IPC_EVENTS.UNDO_SEND_QUEUED, cb),
-  onWindowMaximized: (cb) => subscribe(IPC_EVENTS.WINDOW_MAXIMIZED, cb)
+  onWindowMaximized: (cb) => subscribe(IPC_EVENTS.WINDOW_MAXIMIZED, cb),
+  onAppLockChanged: (cb) => subscribe(IPC_EVENTS.APP_LOCK_CHANGED, cb)
 };
 
 contextBridge.exposeInMainWorld('meridian', api);

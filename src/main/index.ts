@@ -106,6 +106,12 @@ function createPopoutWindow(routeHash: string, title: string, width = 820, heigh
 
   popoutWindows.add(win);
   win.on('ready-to-show', () => win.show());
+  win.on('maximize', () => {
+    if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.WINDOW_MAXIMIZED, true);
+  });
+  win.on('unmaximize', () => {
+    if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.WINDOW_MAXIMIZED, false);
+  });
   win.on('closed', () => {
     popoutWindows.delete(win);
   });

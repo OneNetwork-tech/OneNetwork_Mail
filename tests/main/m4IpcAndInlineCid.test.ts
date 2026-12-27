@@ -9,7 +9,8 @@ import { AccountsRepo } from '../../src/main/db/accountsRepo';
 import { MessagesRepo } from '../../src/main/db/messagesRepo';
 import { CalendarsRepo } from '../../src/main/db/calendarsRepo';
 import { SettingsRepo } from '../../src/main/db/settingsRepo';
-import { autoCacheInlineCidAttachments } from '../../src/main/ipc/handlers';
+import { autoCacheInlineCidAttachments, isChannelAllowedWhileLocked } from '../../src/main/ipc/handlers';
+import { IPC_CHANNELS } from '../../src/shared/ipc';
 
 describe('Meridian 2.0 M4 Task 2: Inline cid: Auto-Cache, Branded Icons & 2.0.0 Version', () => {
   let db: DatabaseSync;
@@ -165,5 +166,113 @@ describe('Meridian 2.0 M4 Task 2: Inline cid: Auto-Cache, Branded Icons & 2.0.0 
 
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string };
     expect(pkg.version).toBe('2.0.0');
+  });
+
+  it('enforces IPC lock allowlist when workspace is locked and guards inline cid cache-hits & unknown-size IMAP parts (Review #1, #7)', async () => {
+    // Lock gate: allow unlock/window/minimal status channels, block sensitive mail/calendar/backup/setPin channels
+    expect(isChannelAllowedWhileLocked(IPC_CHANNELS.SECURITY_VERIFY_PIN)).toBe(true);
+    expect(isChannelAllowedWhileLocked(IPC_CHANNELS.SECURITY_STATUS)).toBe(true);
+    expect(isChannelAllowedWhileLocked(IPC_CHANNELS.WINDOW_CLOSE)).toBe(true);
+    expect(isChannelAllowedWhileLocked(IPC_CHANNELS.MAIL_LIST_THREADS)).toBe(false);
+    expect(isChannelAllowedWhileLocked(IPC_CHANNELS.MAIL_SEND)).toBe(false);
+    expect(isChannelAllowedWhileLocked(IPC_CHANNELS.SECURITY_SET_PIN)).toBe(false);
+    expect(isChannelAllowedWhileLocked(IPC_CHANNELS.BACKUP_EXPORT)).toBe(false);
+    expect(isChannelAllowedWhileLocked(IPC_CHANNELS.WINDOW_OPEN_POPOUT)).toBe(false);
+
+    const accountsRepo = new AccountsRepo(db);
+    const messagesRepo = new MessagesRepo(db);
+    const calendarsRepo = new CalendarsRepo(db);
+    const settingsRepo = new SettingsRepo(db);
+
+    const imapAcc = accountsRepo.upsertAccount({
+      id: 'acc-imap',
+      name: 'IMAP',
+      email: 'me@imap.example',
+      providerType: 'imap_smtp',
+      capabilities: { mail: true, calendar: false },
+      color: '#10b981',
+      config: {}
+    });
+    const inbox = accountsRepo.upsertFolder({
+      id: 'f-imap-in',
+      accountId: imapAcc.id,
+      remoteId: 'INBOX',
+      name: 'Inbox',
+      role: 'inbox',
+      unreadCount: 1,
+      totalCount: 1,
+      syncCursor: null
+    });
+    const msg = messagesRepo.upsertMessage({
+      id: 'm-imap-cid',
+      accountId: imapAcc.id,
+      folderId: inbox.id,
+      remoteUid: '99',
+      messageIdHeader: '<99@imap.example>',
+      threadId: 't-imap-cid',
+      subject: 'IMAP Inline',
+      fromName: 'Sender',
+      fromEmail: 'sender@imap.example',
+      to: [{ email: imapAcc.email }],
+      cc: [],
+      bcc: [],
+      snippet: 'Inline',
+      bodyText: 'Inline',
+      bodyHtml: '<p><img src="cid:unknown@imap.example" /></p>',
+      date: new Date().toISOString(),
+      isRead: false,
+      isStarred: false,
+      isPinned: false,
+      isFocused: true,
+      isArchived: false,
+      isTrashed: false,
+      isDraft: false,
+      snoozedUntil: null,
+      hasAttachments: true,
+      icsPayload: null,
+      icsRsvpStatus: null,
+      createdAt: new Date().toISOString()
+    });
+
+    // IMAP attachment with unknown size (0) must NOT trigger full raw message fetch
+    messagesRepo.upsertAttachment({
+      id: 'att-imap-zero',
+      messageId: msg.id,
+      filename: 'unknown.png',
+      mimeType: 'image/png',
+      sizeBytes: 0,
+      localPath: null,
+      contentId: '<unknown@imap.example>',
+      remotePartId: '1',
+      isDownloaded: false
+    });
+    // Cached path outside cacheDir must NOT be read (path traversal / cache-hit guard)
+    messagesRepo.upsertAttachment({
+      id: 'att-outside',
+      messageId: msg.id,
+      filename: 'secret.png',
+      mimeType: 'image/png',
+      sizeBytes: 128,
+      localPath: join(__dirname, '../../package.json'),
+      contentId: '<outside@imap.example>',
+      remotePartId: '2',
+      isDownloaded: true
+    });
+
+    const downloadSpy = vi.fn(async () => Buffer.from([1, 2, 3]));
+    const assets = await autoCacheInlineCidAttachments(
+      {
+        accountsRepo,
+        messagesRepo,
+        calendarsRepo,
+        settingsRepo,
+        credentialStore: { decryptBundle: () => ({}), encryptBundle: () => '' } as never,
+        resolveAdapter: () => ({ downloadAttachment: downloadSpy })
+      },
+      msg,
+      tempDir
+    );
+    expect(downloadSpy).not.toHaveBeenCalled();
+    expect(assets).toHaveLength(0);
   });
 });

@@ -414,11 +414,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const api = window.meridian;
     if (!api) return;
 
+    const [settings, appVersion, isWindowMaximized, lockStatus] = await Promise.all([
+      api.getSettings(),
+      api.getAppVersion?.() ?? Promise.resolve('2.0.0'),
+      api.windowIsMaximized?.() ?? Promise.resolve(false),
+      api.getAppLockStatus?.() ?? Promise.resolve(null)
+    ]);
+
+    applyThemeClass(settings.theme);
+    const shouldLock = lockStatus
+      ? lockStatus.locked
+      : Boolean(settings.appLockEnabled) && !get().initialized;
+
+    if (shouldLock) {
+      set({
+        settings,
+        appVersion,
+        isWindowMaximized,
+        isAppLocked: true,
+        initialized: true
+      });
+      return;
+    }
+
     const [
       accounts,
       folders,
       calendars,
-      settings,
       senders,
       labels,
       signatures,
@@ -430,14 +452,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       tasks,
       mirrorRules,
       briefing,
-      oooConfigs,
-      appVersion,
-      isWindowMaximized
+      oooConfigs
     ] = await Promise.all([
       api.listAccounts(),
       api.listFolders(),
       api.listCalendars(),
-      api.getSettings(),
       api.listSenders(),
       api.listLabels?.() ?? Promise.resolve([]),
       api.listSignatures?.() ?? Promise.resolve([]),
@@ -449,12 +468,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       api.listTasks?.() ?? Promise.resolve([]),
       api.listMirrorRules?.() ?? Promise.resolve([]),
       api.getDailyBriefing?.({ enhanceWithAi: false }) ?? Promise.resolve(null),
-      api.listOooConfigs?.() ?? Promise.resolve([]),
-      api.getAppVersion?.() ?? Promise.resolve('2.0.0'),
-      api.windowIsMaximized?.() ?? Promise.resolve(false)
+      api.listOooConfigs?.() ?? Promise.resolve([])
     ]);
 
-    applyThemeClass(settings.theme);
     set({
       accounts,
       folders,
@@ -474,7 +490,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       oooConfigs,
       appVersion,
       isWindowMaximized,
-      isAppLocked: Boolean(settings.appLockEnabled),
+      isAppLocked: false,
       activeView: settings.openBriefingOnStartup ? 'briefing' : get().activeView,
       initialized: true
     });
@@ -1159,6 +1175,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   lockApp: () => {
     if (get().settings.appLockEnabled) {
       set({ isAppLocked: true });
+      void window.meridian?.lockApp?.();
     }
   },
 
@@ -1170,6 +1187,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const res = await window.meridian.verifyAppLockPin(pin);
     if (res.ok) {
       set({ isAppLocked: false });
+      if (get().accounts.length === 0) {
+        await get().bootstrap();
+      }
     }
     return res;
   },

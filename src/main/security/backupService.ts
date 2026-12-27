@@ -2,12 +2,15 @@ import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'crypt
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import type { BackupRestoreResult } from '../../shared/types';
 import { withTransaction } from '../db/database';
+import { ALLOWED_RESTORE_SETTING_KEYS } from '../db/settingsRepo';
 
 const BACKUP_FORMAT = 'meridian-backup-v2';
 const EXCLUDED_SETTING_KEYS = new Set([
   'googleClientSecretRef',
   'aiApiKeyRef',
-  'appLockPinHash'
+  'appLockPinHash',
+  'appLockFailedAttempts',
+  'appLockLockedUntilMs'
 ]);
 
 interface BackupPayload {
@@ -152,7 +155,18 @@ export function restoreEncryptedBackup(
 
   withTransaction(db, () => {
     for (const row of payload.settings ?? []) {
-      if (!row.key || EXCLUDED_SETTING_KEYS.has(row.key)) continue;
+      if (
+        !row.key ||
+        EXCLUDED_SETTING_KEYS.has(row.key) ||
+        !ALLOWED_RESTORE_SETTING_KEYS.has(row.key)
+      ) {
+        continue;
+      }
+      try {
+        JSON.parse(row.value_json);
+      } catch {
+        continue;
+      }
       db.prepare(
         `INSERT INTO settings (key, value_json) VALUES (?, ?)
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`
@@ -160,18 +174,41 @@ export function restoreEncryptedBackup(
       restoredCounts.settings += 1;
     }
 
+    const labelIdMap = new Map<string, string>();
+    const existingLabels = db
+      .prepare('SELECT id, name FROM labels')
+      .all() as unknown as Array<{ id: string; name: string }>;
+    const existingLabelByName = new Map(existingLabels.map((l) => [l.name.toLowerCase(), l.id]));
+    const existingLabelIds = new Set(existingLabels.map((l) => l.id));
+
     for (const row of payload.labels ?? []) {
+      const backupId = String(row.id ?? '');
+      const name = String(row.name ?? '').trim();
+      if (!backupId || !name) continue;
+      const existingByNameId = existingLabelByName.get(name.toLowerCase());
+      if (existingByNameId && existingByNameId !== backupId) {
+        db.prepare('UPDATE labels SET color = ? WHERE id = ?').run(row.color, existingByNameId);
+        labelIdMap.set(backupId, existingByNameId);
+        restoredCounts.labels += 1;
+        continue;
+      }
       db.prepare(
         `INSERT INTO labels (id, name, color, created_at) VALUES (?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, color = excluded.color`
-      ).run(row.id, row.name, row.color, row.created_at);
+      ).run(backupId, name, row.color, row.created_at);
+      labelIdMap.set(backupId, backupId);
+      existingLabelByName.set(name.toLowerCase(), backupId);
+      existingLabelIds.add(backupId);
       restoredCounts.labels += 1;
     }
 
     for (const row of payload.thread_labels ?? []) {
+      const rawLabelId = String(row.label_id ?? '');
+      const resolvedLabelId = labelIdMap.get(rawLabelId) ?? rawLabelId;
+      if (!existingLabelIds.has(resolvedLabelId)) continue;
       db.prepare(
         `INSERT OR IGNORE INTO thread_labels (thread_id, label_id, created_at) VALUES (?, ?, ?)`
-      ).run(row.thread_id, row.label_id, row.created_at);
+      ).run(row.thread_id, resolvedLabelId, row.created_at);
     }
 
     for (const row of payload.contacts ?? []) {

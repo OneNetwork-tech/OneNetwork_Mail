@@ -1,9 +1,9 @@
 import { randomUUID } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
-import { basename, join } from 'path';
+import { basename, join, resolve, sep } from 'path';
 import type { DatabaseSync } from 'node:sqlite';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import { IPC_CHANNELS, type MessageFlagPatch } from '../../shared/ipc';
+import { IPC_CHANNELS, IPC_EVENTS, type MessageFlagPatch } from '../../shared/ipc';
 import type {
   Account,
   AccountInput,
@@ -580,6 +580,43 @@ export function removeDemoWithMirrorCleanup(
 }
 
 const MAX_INLINE_CID_BYTES = 5 * 1024 * 1024;
+const INLINE_CID_TIMEOUT_MS = 5_000;
+
+const LOCKED_ALLOWED_CHANNELS = new Set<string>([
+  IPC_CHANNELS.SECURITY_VERIFY_PIN,
+  IPC_CHANNELS.SECURITY_LOCK,
+  IPC_CHANNELS.SECURITY_STATUS,
+  IPC_CHANNELS.SETTINGS_GET,
+  IPC_CHANNELS.APP_GET_VERSION,
+  IPC_CHANNELS.WINDOW_MINIMIZE,
+  IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE,
+  IPC_CHANNELS.WINDOW_CLOSE,
+  IPC_CHANNELS.WINDOW_IS_MAXIMIZED
+]);
+
+export function isChannelAllowedWhileLocked(channel: string): boolean {
+  return LOCKED_ALLOWED_CHANNELS.has(channel);
+}
+
+function createLockGatedIpcMain(appLockService: AppLockService): Pick<typeof ipcMain, 'handle'> {
+  return {
+    handle: (channel, listener) =>
+      ipcMain.handle(channel, (event, ...args) => {
+        if (appLockService.isLocked() && !isChannelAllowedWhileLocked(channel)) {
+          throw new Error('Workspace is locked');
+        }
+        return listener(event, ...args);
+      })
+  };
+}
+
+function broadcastAppLockChanged(locked: boolean): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send(IPC_EVENTS.APP_LOCK_CHANGED, locked);
+    }
+  }
+}
 
 export async function autoCacheInlineCidAttachments(
   deps: Pick<
@@ -598,31 +635,49 @@ export async function autoCacheInlineCidAttachments(
   const inlineAssets: InlineCidAsset[] = [];
   const acc = deps.accountsRepo.getAccount(msg.accountId);
   const adapter = acc && acc.providerType !== 'demo' ? deps.resolveAdapter(acc) : null;
+  const resolvedCacheRoot = resolve(cacheDir);
 
   for (const att of attachments) {
     if (!att.contentId) continue;
+    const isImageMime = att.mimeType.toLowerCase().startsWith('image/');
+    if (!isImageMime) continue;
 
     if (att.isDownloaded && att.localPath && existsSync(att.localPath)) {
       try {
-        inlineAssets.push({
-          contentId: att.contentId,
-          mimeType: att.mimeType,
-          dataBase64: readFileSync(att.localPath).toString('base64')
-        });
+        const resolvedPath = resolve(att.localPath);
+        const insideCache =
+          resolvedPath.toLowerCase().startsWith((resolvedCacheRoot + sep).toLowerCase());
+        if (insideCache && statSync(resolvedPath).size <= MAX_INLINE_CID_BYTES) {
+          inlineAssets.push({
+            contentId: att.contentId,
+            mimeType: att.mimeType,
+            dataBase64: readFileSync(resolvedPath).toString('base64')
+          });
+        }
       } catch {
         // Ignore unreadable cached asset
       }
       continue;
     }
 
-    const isSmallImage =
-      att.mimeType.toLowerCase().startsWith('image/') &&
-      (att.sizeBytes || 0) <= MAX_INLINE_CID_BYTES;
-    if (!isSmallImage || !acc || !adapter?.downloadAttachment) continue;
+    const sizeBytes = att.sizeBytes || 0;
+    // For IMAP, downloadAttachment fetches the full raw message; skip when size is unknown (0) or > 5MB
+    const sizeAllowed =
+      acc?.providerType === 'imap_smtp'
+        ? sizeBytes > 0 && sizeBytes <= MAX_INLINE_CID_BYTES
+        : sizeBytes <= MAX_INLINE_CID_BYTES;
+    if (!sizeAllowed || !acc || !adapter?.downloadAttachment) continue;
 
     try {
       const ctx = buildProviderContext(deps, acc);
-      const binaryData = await adapter.downloadAttachment(ctx, msg, att);
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const binaryData = await Promise.race([
+        adapter.downloadAttachment(ctx, msg, att),
+        new Promise<null>((resolveTimeout) => {
+          timeoutHandle = setTimeout(() => resolveTimeout(null), INLINE_CID_TIMEOUT_MS);
+        })
+      ]);
+      if (timeoutHandle) clearTimeout(timeoutHandle);
       if (!binaryData || binaryData.length === 0 || binaryData.length > MAX_INLINE_CID_BYTES) {
         continue;
       }
@@ -725,6 +780,8 @@ export async function saveOooConfigWithRemoteSync(
 }
 
 export function registerIpcHandlers(deps: IpcDependencies): void {
+  const ipcMain = createLockGatedIpcMain(deps.appLockService);
+
   const getAiConfig = (): AiRuntimeConfig => {
     const settings = deps.settingsRepo.getSettings();
     return {
@@ -1627,14 +1684,30 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   // App Lock, Encrypted Backup & Update Checker (Milestone 4)
   ipcMain.handle(
     IPC_CHANNELS.SECURITY_SET_PIN,
-    (_e, pin: string, idleMinutes?: number) => deps.appLockService.setPin(pin, idleMinutes)
+    (_e, pin: string, idleMinutes?: number, currentPin?: string) =>
+      deps.appLockService.setPin(pin, idleMinutes, currentPin)
   );
-  ipcMain.handle(IPC_CHANNELS.SECURITY_DISABLE_PIN, (_e, currentPin: string) =>
-    deps.appLockService.disablePin(currentPin)
-  );
-  ipcMain.handle(IPC_CHANNELS.SECURITY_VERIFY_PIN, (_e, pin: string) =>
-    deps.appLockService.verify(pin)
-  );
+  ipcMain.handle(IPC_CHANNELS.SECURITY_DISABLE_PIN, (_e, currentPin: string) => {
+    const res = deps.appLockService.disablePin(currentPin);
+    broadcastAppLockChanged(false);
+    return res;
+  });
+  ipcMain.handle(IPC_CHANNELS.SECURITY_VERIFY_PIN, (_e, pin: string) => {
+    const res = deps.appLockService.verify(pin);
+    if (res.ok) {
+      broadcastAppLockChanged(false);
+    }
+    return res;
+  });
+  ipcMain.handle(IPC_CHANNELS.SECURITY_LOCK, () => {
+    const res = deps.appLockService.lock();
+    broadcastAppLockChanged(res.locked);
+    return res;
+  });
+  ipcMain.handle(IPC_CHANNELS.SECURITY_STATUS, () => ({
+    enabled: deps.appLockService.isEnabled(),
+    locked: deps.appLockService.isLocked()
+  }));
 
   ipcMain.handle(IPC_CHANNELS.BACKUP_EXPORT, async (_e, password: string) => {
     const encrypted = createEncryptedBackup(deps.db, password);
@@ -1674,6 +1747,12 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     }
     const content = readFileSync(openRes.filePaths[0], 'utf8');
     const result = restoreEncryptedBackup(deps.db, content, password);
+    const updatedSettings = deps.settingsRepo.getSettings();
+    deps.onSettingsChanged({
+      closeToTray: updatedSettings.closeToTray,
+      startWithWindows: updatedSettings.startWithWindows
+    });
+    deps.syncManager.start();
     deps.notifyMailUpdated();
     deps.notifyCalendarUpdated();
     return result;

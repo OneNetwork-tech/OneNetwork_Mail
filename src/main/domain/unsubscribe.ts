@@ -34,6 +34,8 @@ export async function executeOneClickUnsubscribe(
     try {
       const res = await fetchImpl(url, {
         method: 'POST',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(10_000),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: 'List-Unsubscribe=One-Click'
       });

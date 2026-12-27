@@ -32,69 +32,109 @@ export function verifyPin(pin: string, storedHash: string): boolean {
 }
 
 export class AppLockService {
-  private failedAttempts = 0;
-  private lockedUntilMs = 0;
+  private locked: boolean;
 
-  constructor(private readonly settingsRepo: SettingsRepo) {}
+  constructor(private readonly settingsRepo: SettingsRepo) {
+    this.locked = Boolean(this.settingsRepo.getAppLockPinHash());
+  }
 
-  setPin(pin: string, idleMinutes?: number): { enabled: boolean } {
+  isEnabled(): boolean {
+    return Boolean(this.settingsRepo.getAppLockPinHash());
+  }
+
+  isLocked(): boolean {
+    return this.isEnabled() && this.locked;
+  }
+
+  lock(): { locked: boolean } {
+    if (this.isEnabled()) {
+      this.locked = true;
+    }
+    return { locked: this.isLocked() };
+  }
+
+  setPin(
+    pin: string,
+    idleMinutes?: number,
+    currentPin?: string,
+    nowMs = Date.now()
+  ): { enabled: boolean } {
+    if (this.isEnabled()) {
+      if (!currentPin) {
+        throw new Error('Current PIN is required to change an active App Lock PIN');
+      }
+      const check = this.verify(currentPin, nowMs);
+      if (!check.ok) {
+        throw new Error(check.error || 'Incorrect current PIN');
+      }
+    }
     const hashed = hashPin(pin);
     this.settingsRepo.setAppLockPinHash(hashed);
     if (idleMinutes !== undefined && Number.isFinite(idleMinutes)) {
       const clamped = Math.min(240, Math.max(1, Math.round(idleMinutes)));
       this.settingsRepo.updateSettings({ appLockIdleMinutes: clamped });
     }
-    this.failedAttempts = 0;
-    this.lockedUntilMs = 0;
+    this.settingsRepo.setAppLockCooldownState(0, 0);
+    this.locked = false;
     return { enabled: true };
   }
 
   verify(pin: string, nowMs = Date.now()): AppLockVerifyResult {
     const stored = this.settingsRepo.getAppLockPinHash();
-    if (!stored) return { ok: true };
+    if (!stored) {
+      this.locked = false;
+      return { ok: true };
+    }
 
-    if (this.lockedUntilMs > nowMs) {
+    const cooldown = this.settingsRepo.getAppLockCooldownState();
+    if (cooldown.lockedUntilMs > nowMs) {
       return {
         ok: false,
         remainingAttempts: 0,
-        lockedUntilMs: this.lockedUntilMs,
+        lockedUntilMs: cooldown.lockedUntilMs,
         error: 'Too many failed PIN attempts. Please wait a moment and try again.'
       };
     }
 
     if (verifyPin(pin, stored)) {
-      this.failedAttempts = 0;
-      this.lockedUntilMs = 0;
+      this.settingsRepo.setAppLockCooldownState(0, 0);
+      this.locked = false;
       return { ok: true };
     }
 
-    this.failedAttempts += 1;
-    if (this.failedAttempts >= MAX_ATTEMPTS) {
-      this.lockedUntilMs = nowMs + COOLDOWN_MS;
-      this.failedAttempts = 0;
+    const nextAttempts = cooldown.failedAttempts + 1;
+    if (nextAttempts >= MAX_ATTEMPTS) {
+      const lockedUntilMs = nowMs + COOLDOWN_MS;
+      this.settingsRepo.setAppLockCooldownState(0, lockedUntilMs);
       return {
         ok: false,
         remainingAttempts: 0,
-        lockedUntilMs: this.lockedUntilMs,
+        lockedUntilMs,
         error: 'Too many failed attempts. Locked for 30 seconds.'
       };
     }
 
+    this.settingsRepo.setAppLockCooldownState(nextAttempts, 0);
     return {
       ok: false,
-      remainingAttempts: MAX_ATTEMPTS - this.failedAttempts,
-      error: `Incorrect PIN (${MAX_ATTEMPTS - this.failedAttempts} attempt(s) remaining).`
+      remainingAttempts: MAX_ATTEMPTS - nextAttempts,
+      error: `Incorrect PIN (${MAX_ATTEMPTS - nextAttempts} attempt(s) remaining).`
     };
   }
 
   disablePin(currentPin: string, nowMs = Date.now()): { enabled: boolean } {
     const stored = this.settingsRepo.getAppLockPinHash();
-    if (!stored) return { enabled: false };
+    if (!stored) {
+      this.locked = false;
+      return { enabled: false };
+    }
     const check = this.verify(currentPin, nowMs);
     if (!check.ok) {
       throw new Error(check.error || 'Incorrect current PIN');
     }
     this.settingsRepo.setAppLockPinHash(null);
+    this.settingsRepo.setAppLockCooldownState(0, 0);
+    this.locked = false;
     return { enabled: false };
   }
 }

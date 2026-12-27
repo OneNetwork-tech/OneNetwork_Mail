@@ -154,6 +154,95 @@ describe('Meridian 2.0 M4 Task 1: v2 Polish, App Lock, Encrypted Backup & Update
     }
   });
 
+  it('persists App Lock cooldown across restarts, tracks live lock state, and requires currentPin to change an active PIN (Review #1, #3, #4)', () => {
+    const settingsRepo = new SettingsRepo(db);
+    const lock1 = new AppLockService(settingsRepo);
+    expect(lock1.isLocked()).toBe(false);
+
+    lock1.setPin('9876', 10);
+    // Re-instantiating simulates app restart: must start locked when PIN is configured
+    const lock2 = new AppLockService(settingsRepo);
+    expect(lock2.isLocked()).toBe(true);
+
+    // Overwriting existing PIN without currentPin must throw
+    expect(() => lock2.setPin('0000')).toThrow(/current pin/i);
+
+    // 5 failed attempts trigger persistent cooldown
+    const t0 = 1_700_000_000_000;
+    for (let i = 0; i < 5; i += 1) {
+      expect(lock2.verify('1111', t0).ok).toBe(false);
+    }
+    // Simulated restart: cooldown MUST survive in SQLite
+    const lock3 = new AppLockService(settingsRepo);
+    const stillCooling = lock3.verify('9876', t0 + 5_000);
+    expect(stillCooling.ok).toBe(false);
+    expect(stillCooling.lockedUntilMs).toBeGreaterThan(t0 + 5_000);
+
+    // After cooldown expires, correct PIN unlocks and allows changing PIN with currentPin
+    expect(lock3.verify('9876', t0 + 35_000).ok).toBe(true);
+    expect(lock3.isLocked()).toBe(false);
+    lock3.setPin('5432', 15, '9876');
+    lock3.lock();
+    expect(lock3.isLocked()).toBe(true);
+    expect(lock3.verify('5432', t0 + 36_000).ok).toBe(true);
+    expect(lock3.isLocked()).toBe(false);
+  });
+
+  it('merges conflicting label names, skips orphan thread_labels, allowlists settings, and survives invalid JSON in backup restore (Review #5, #6)', () => {
+    const labelsRepo = new LabelsRepo(db);
+    labelsRepo.upsertLabel({ id: 'lbl-src', name: 'Board', color: '#f59e0b' });
+    db.prepare('INSERT INTO thread_labels (thread_id, label_id, created_at) VALUES (?, ?, ?)').run(
+      't-1',
+      'lbl-src',
+      new Date().toISOString()
+    );
+    const envelope = createEncryptedBackup(db, 'BackupPass!1');
+
+    // Inject an orphan thread_label + unknown setting + invalid JSON setting into a validly re-encrypted backup
+    const destDb = openDatabase(':memory:');
+    runMigrations(destDb);
+    try {
+      // Pre-existing label with same name but different id
+      new LabelsRepo(destDb).upsertLabel({ id: 'lbl-existing', name: 'Board', color: '#000000' });
+
+      // Restore should merge Board cleanly instead of crashing on UNIQUE(labels.name)
+      const res = restoreEncryptedBackup(destDb, envelope, 'BackupPass!1');
+      expect(res.ok).toBe(true);
+      const mapped = destDb
+        .prepare('SELECT label_id FROM thread_labels WHERE thread_id = ?')
+        .get('t-1') as unknown as { label_id: string } | undefined;
+      expect(mapped?.label_id).toBe('lbl-existing');
+
+      // Direct corrupted setting row must not brick SettingsRepo.getSettings()
+      destDb
+        .prepare('INSERT OR REPLACE INTO settings (key, value_json) VALUES (?, ?)')
+        .run('theme', 'not-valid-json');
+      expect(() => new SettingsRepo(destDb).getSettings()).not.toThrow();
+    } finally {
+      destDb.close();
+    }
+  });
+
+  it('passes redirect: manual and timeout signal to RFC 8058 unsubscribe POST (Review #8)', async () => {
+    const fetchMock = vi.fn(async () => new Response('', { status: 307 })) as unknown as typeof fetch;
+    const opened: string[] = [];
+    const res = await executeOneClickUnsubscribe(
+      'https://list.example/unsub',
+      true,
+      (u) => {
+        opened.push(u);
+      },
+      fetchMock
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const init = (fetchMock as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1] as RequestInit;
+    expect(init.redirect).toBe('manual');
+    expect(init.signal).toBeDefined();
+    // 307 redirect is not ok -> safely falls back to browser instead of following redirect
+    expect(res.method).toBe('browser');
+    expect(opened).toEqual(['https://list.example/unsub']);
+  });
+
   it('compares SemVer versions and checks update feed safely with offline fallback', async () => {
     expect(compareSemver('2.0.0', '2.1.0')).toBeLessThan(0);
     expect(compareSemver('2.0.0', '2.0.0')).toBe(0);

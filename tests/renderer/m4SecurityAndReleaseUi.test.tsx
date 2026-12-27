@@ -7,6 +7,13 @@ import { useAppStore } from '../../src/renderer/store/appStore';
 import { AppLockOverlay } from '../../src/renderer/components/security/AppLockOverlay';
 import { TopBar } from '../../src/renderer/components/shell/TopBar';
 import { SettingsView } from '../../src/renderer/components/settings/SettingsView';
+import { PopoutShell } from '../../src/renderer/components/popout/PopoutShell';
+import { useKeyboardShortcuts } from '../../src/renderer/hooks/useKeyboardShortcuts';
+
+function ShortcutHarness(): React.ReactElement {
+  useKeyboardShortcuts();
+  return <div>shortcuts</div>;
+}
 
 describe('Meridian 2.0 M4 Task 3: AppLockOverlay, TopBar Maximize/Lock & Security/Backup/Updates Settings', () => {
   beforeEach(() => {
@@ -92,5 +99,52 @@ describe('Meridian 2.0 M4 Task 3: AppLockOverlay, TopBar Maximize/Lock & Securit
     await user.click(screen.getByRole('button', { name: /check for updates/i }));
     expect(api.checkForUpdates).toHaveBeenCalled();
     expect(screen.getByText(/you are up to date/i)).toBeInTheDocument();
+  });
+
+  it('defers loading plaintext mail/events until unlock and blocks keyboard shortcuts & popout access while locked (Review #1, #2, #9)', async () => {
+    const api = installMockMeridian({
+      getSettings: async () => ({
+        theme: 'dark',
+        density: 'comfortable',
+        syncIntervalMinutes: 5,
+        syncWindowDays: 60,
+        syncMaxMessagesPerFolder: 200,
+        closeToTray: true,
+        blockRemoteImagesByDefault: true,
+        googleClientId: '',
+        googleClientSecretConfigured: false,
+        microsoftClientId: '',
+        microsoftTenant: 'common',
+        appLockEnabled: true,
+        appLockIdleMinutes: 15
+      })
+    });
+    await useAppStore.getState().bootstrap();
+
+    // Must NOT have fetched plaintext accounts, threads, or opened first thread before unlock
+    expect(useAppStore.getState().isAppLocked).toBe(true);
+    expect(api.listAccounts).not.toHaveBeenCalled();
+    expect(api.listThreads).not.toHaveBeenCalled();
+    expect(api.getThread).not.toHaveBeenCalled();
+
+    // Keyboard shortcuts (Ctrl+K, c) must be blocked while locked
+    const user = userEvent.setup();
+    render(<ShortcutHarness />);
+    await user.keyboard('{Control>}k{/Control}');
+    expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+    await user.keyboard('c');
+    expect(useAppStore.getState().composerDraft).toBeNull();
+
+    // PopoutShell must render AppLockOverlay while locked AND sync Maximize/Restore toggle
+    render(<PopoutShell hash="#popout/thread/t-1" />);
+    expect(screen.getByRole('dialog', { name: /meridian app lock/i })).toBeInTheDocument();
+    const maxBtn = screen.getByRole('button', { name: /maximize window/i });
+    await user.click(maxBtn);
+    expect(screen.getByRole('button', { name: /restore window/i })).toBeInTheDocument();
+
+    // Unlocking loads workspace data
+    const ok = await useAppStore.getState().unlockApp('1234');
+    expect(ok.ok).toBe(true);
+    expect(api.listAccounts).toHaveBeenCalled();
   });
 });
