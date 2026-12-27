@@ -297,6 +297,32 @@ export function runMigrations(db: DatabaseSync): void {
       is_vip INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS tasks (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      due_date TEXT,
+      priority TEXT NOT NULL DEFAULT 'medium',
+      status TEXT NOT NULL DEFAULT 'todo',
+      duration_minutes INTEGER NOT NULL DEFAULT 30,
+      source_message_id TEXT,
+      scheduled_event_id TEXT REFERENCES events(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_tasks_status_due ON tasks(status, due_date);
+
+    CREATE TABLE IF NOT EXISTS busy_mirror_rules (
+      id TEXT PRIMARY KEY,
+      source_calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+      target_calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+      label TEXT NOT NULL DEFAULT 'Busy',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      UNIQUE(source_calendar_id, target_calendar_id)
+    );
   `);
 
   const ensureColumn = (table: string, col: string, definition: string): void => {
@@ -313,5 +339,12 @@ export function runMigrations(db: DatabaseSync): void {
   ensureColumn('events', 'exdates_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn('events', 'parent_event_id', 'TEXT');
   ensureColumn('events', 'recurrence_id', 'TEXT');
+  ensureColumn('events', 'mirror_rule_id', 'TEXT');
+  ensureColumn('events', 'mirror_source_event_id', 'TEXT');
   ensureColumn('accounts', 'sync_delta_json', "TEXT NOT NULL DEFAULT '{}'");
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_events_mirror_rule ON events(mirror_rule_id);
+    CREATE INDEX IF NOT EXISTS idx_events_mirror_source ON events(mirror_source_event_id);
+  `);
 }

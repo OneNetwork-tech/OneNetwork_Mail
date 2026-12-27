@@ -1,5 +1,20 @@
 import type { ExpandedEventOccurrence } from '../../shared/types';
 
+function isMirrorPair(a: ExpandedEventOccurrence, b: ExpandedEventOccurrence): boolean {
+  const aSrc = a.mirrorSourceEventId ?? null;
+  const bSrc = b.mirrorSourceEventId ?? null;
+  if (aSrc && (aSrc === b.eventId || aSrc.startsWith(`${b.eventId}::`))) {
+    return true;
+  }
+  if (bSrc && (bSrc === a.eventId || bSrc.startsWith(`${a.eventId}::`))) {
+    return true;
+  }
+  if (aSrc && bSrc && aSrc === bSrc) {
+    return true;
+  }
+  return false;
+}
+
 export function detectConflicts(occurrences: ExpandedEventOccurrence[]): ExpandedEventOccurrence[] {
   const cloned = occurrences.map((o) => ({
     ...o,
@@ -29,6 +44,9 @@ export function detectConflicts(occurrences: ExpandedEventOccurrence[]): Expande
       if (current.startMs < candidate.endMs && candidate.startMs < current.endMs) {
         const occA = cloned[current.index];
         const occB = cloned[candidate.index];
+        if (isMirrorPair(occA, occB)) {
+          continue;
+        }
         if (!occA.conflictingEventIds.includes(occB.eventId)) {
           occA.conflictingEventIds.push(occB.eventId);
         }

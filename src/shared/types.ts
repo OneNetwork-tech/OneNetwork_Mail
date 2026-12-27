@@ -224,6 +224,8 @@ export interface CalendarEvent {
   exdates?: string[];
   parentEventId?: string | null;
   recurrenceId?: string | null;
+  mirrorRuleId?: string | null;
+  mirrorSourceEventId?: string | null;
   status: EventStatus;
   rsvpStatus: RsvpStatus;
   attendees: EventAttendee[];
@@ -254,6 +256,8 @@ export interface ExpandedEventOccurrence {
   exdates?: string[];
   parentEventId?: string | null;
   recurrenceId?: string | null;
+  mirrorRuleId?: string | null;
+  mirrorSourceEventId?: string | null;
   status: EventStatus;
   rsvpStatus: RsvpStatus;
   attendees: EventAttendee[];
@@ -376,6 +380,11 @@ export interface AppSettings {
   aiModel?: string;
   aiBaseUrl?: string;
   aiApiKeyConfigured?: boolean;
+  secondaryTimezone?: string;
+  focusTimeCalendarId?: string;
+  focusTimeDailyMinutes?: number;
+  focusTimeStartHour?: number;
+  focusTimeEndHour?: number;
 }
 
 export interface UpdateSettingsInput
@@ -627,4 +636,51 @@ export interface UndoSendQueuedEvent {
   subject: string;
   sendAt: string;
   payload: SendMailInput;
+}
+
+// Milestone 2 (Meridian 2.0.0) Calendar & Time Mastery Types
+export type TaskPriority = 'low' | 'medium' | 'high';
+export type TaskStatus = 'todo' | 'done';
+
+export interface TaskItem {
+  id: string;
+  title: string;
+  notes: string;
+  dueDate: string | null;
+  priority: TaskPriority;
+  status: TaskStatus;
+  durationMinutes: number;
+  sourceMessageId: string | null;
+  scheduledEventId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TaskInput {
+  id?: string;
+  title: string;
+  notes?: string;
+  dueDate?: string | null;
+  priority?: TaskPriority;
+  status?: TaskStatus;
+  durationMinutes?: number;
+  sourceMessageId?: string | null;
+  scheduledEventId?: string | null;
+}
+
+export interface BusyMirrorRule {
+  id: string;
+  sourceCalendarId: string;
+  targetCalendarId: string;
+  label: string;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface BusyMirrorRuleInput {
+  id?: string;
+  sourceCalendarId: string;
+  targetCalendarId: string;
+  label?: string;
+  enabled?: boolean;
 }
