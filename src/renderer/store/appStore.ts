@@ -6,6 +6,7 @@ import type {
   BusyMirrorRuleInput,
   Calendar,
   ContactInput,
+  DailyBriefingData,
   EmailSignature,
   EmailSignatureInput,
   EmailTemplate,
@@ -17,6 +18,9 @@ import type {
   LabelInput,
   MailFilterMode,
   MailSmartView,
+  OutOfOfficeConfig,
+  OutOfOfficeInput,
+  OutOfOfficeSaveResult,
   OutboxMutation,
   PersonSummary,
   PopoutRequest,
@@ -36,6 +40,7 @@ import type {
 import type { MessageFlagPatch } from '../../shared/ipc';
 
 export type ActiveWorkspaceView =
+  | 'briefing'
   | 'mail'
   | 'calendar'
   | 'split'
@@ -102,6 +107,10 @@ export interface AppStoreState {
   tasks: TaskItem[];
   mirrorRules: BusyMirrorRule[];
   tasksPanelOpen: boolean;
+  briefing: DailyBriefingData | null;
+  briefingLoading: boolean;
+  oooConfigs: OutOfOfficeConfig[];
+  searchInitialQuery: string;
   settings: AppSettings;
 
   // Mail state
@@ -222,6 +231,10 @@ export interface AppStoreState {
   deleteMirrorRule: (ruleId: string) => Promise<void>;
   syncBusyMirrors: () => Promise<void>;
   scheduleFocusTime: (days?: number) => Promise<void>;
+  refreshBriefing: (enhanceWithAi?: boolean) => Promise<void>;
+  refreshOooConfigs: () => Promise<void>;
+  saveOooConfig: (input: OutOfOfficeInput) => Promise<OutOfOfficeSaveResult | null>;
+  openSearchWithQuery: (query: string) => void;
 
   // Modals
   openComposer: (draft?: Partial<ComposerDraftState>) => void;
@@ -308,7 +321,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   focusTimeCalendarId: '',
   focusTimeDailyMinutes: 120,
   focusTimeStartHour: 9,
-  focusTimeEndHour: 12
+  focusTimeEndHour: 12,
+  openBriefingOnStartup: false
 };
 
 const initialBaseState = {
@@ -330,6 +344,10 @@ const initialBaseState = {
   tasks: [] as TaskItem[],
   mirrorRules: [] as BusyMirrorRule[],
   tasksPanelOpen: true,
+  briefing: null as DailyBriefingData | null,
+  briefingLoading: false,
+  oooConfigs: [] as OutOfOfficeConfig[],
+  searchInitialQuery: '',
   settings: DEFAULT_SETTINGS,
   smartView: 'unified_inbox' as MailSmartView,
   selectedFolderId: null as string | null,
@@ -391,7 +409,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       outboxMutations,
       people,
       tasks,
-      mirrorRules
+      mirrorRules,
+      briefing,
+      oooConfigs
     ] = await Promise.all([
       api.listAccounts(),
       api.listFolders(),
@@ -406,7 +426,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       api.listOutboxMutations?.() ?? Promise.resolve([]),
       api.listPeople?.() ?? Promise.resolve([]),
       api.listTasks?.() ?? Promise.resolve([]),
-      api.listMirrorRules?.() ?? Promise.resolve([])
+      api.listMirrorRules?.() ?? Promise.resolve([]),
+      api.getDailyBriefing?.({ enhanceWithAi: false }) ?? Promise.resolve(null),
+      api.listOooConfigs?.() ?? Promise.resolve([])
     ]);
 
     applyThemeClass(settings.theme);
@@ -425,6 +447,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       people,
       tasks,
       mirrorRules,
+      briefing,
+      oooConfigs,
+      activeView: settings.openBriefingOnStartup ? 'briefing' : get().activeView,
       initialized: true
     });
 
@@ -438,6 +463,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setActiveView: (view) => {
     set({ activeView: view });
+    if (view === 'briefing') {
+      void get().refreshBriefing(false);
+    }
     if (view === 'senders') {
       void get().refreshSenders();
       void get().refreshPeople();
@@ -1055,6 +1083,51 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ? `Protected ${res.scheduled} Focus Time block${res.scheduled === 1 ? '' : 's'}`
           : 'Focus Time already protected or no open slots found'
     });
+  },
+
+  refreshBriefing: async (enhanceWithAi = false) => {
+    if (!window.meridian.getDailyBriefing) return;
+    set({ briefingLoading: true });
+    try {
+      const briefing = await window.meridian.getDailyBriefing({ enhanceWithAi });
+      set({ briefing });
+    } finally {
+      set({ briefingLoading: false });
+    }
+  },
+
+  refreshOooConfigs: async () => {
+    if (!window.meridian.listOooConfigs) return;
+    const oooConfigs = await window.meridian.listOooConfigs();
+    set({ oooConfigs });
+  },
+
+  saveOooConfig: async (input) => {
+    if (!window.meridian.saveOooConfig) return null;
+    const result = await window.meridian.saveOooConfig(input);
+    await get().refreshOooConfigs();
+    if (result.remoteStillActive) {
+      get().pushToast({
+        tone: 'warning',
+        title: 'Server-side Out-of-Office still active',
+        detail:
+          result.remoteNote ||
+          'Could not turn off server-side OOO. Re-authenticate or disable it on your mail server.'
+      });
+    } else {
+      get().pushToast({
+        tone: result.syncedRemote ? 'success' : 'info',
+        title: input.enabled ? 'Out-of-Office saved' : 'Out-of-Office disabled',
+        detail: result.syncedRemote
+          ? 'Synced natively to your mail server.'
+          : result.remoteNote || 'Local desktop auto-responder saved.'
+      });
+    }
+    return result;
+  },
+
+  openSearchWithQuery: (query) => {
+    set({ searchInitialQuery: query, searchOpen: true });
   },
 
   openComposer: (draft) => {

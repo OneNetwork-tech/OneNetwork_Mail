@@ -10,6 +10,7 @@ import { SplitWorkspace } from './components/shell/SplitWorkspace';
 import { ThreadList } from './components/mail/ThreadList';
 import { ThreadReader } from './components/mail/ThreadReader';
 import { QueueView } from './components/mail/QueueView';
+import { BriefingView } from './components/briefing/BriefingView';
 import { CalendarView } from './components/calendar/CalendarView';
 import { EventEditorModal } from './components/calendar/EventEditorModal';
 import { MailComposerModal } from './components/composer/MailComposerModal';
@@ -132,6 +133,7 @@ function MainWorkspaceApp(): React.ReactElement {
         )}
 
         <div className="flex min-h-0 flex-1 overflow-hidden">
+          {activeView === 'briefing' && <BriefingView />}
           {activeView === 'mail' && (
             <>
               {!sidebarCollapsed && <Sidebar />}

@@ -16,6 +16,7 @@ import type {
 import type { MessageFlagPatch } from '../../shared/ipc';
 import { withTransaction } from './database';
 import { sanitizeFtsQuery } from './migrations';
+import { parseNaturalSearchQuery } from '../../shared/nlParser';
 
 interface MessageRow {
   id: string;
@@ -441,12 +442,76 @@ export class MessagesRepo {
     return threads.slice(offset, offset + limit);
   }
 
-  searchMessages(rawQuery: string, filters?: { accountIds?: string[]; limit?: number }): ThreadSummary[] {
-    const fts = sanitizeFtsQuery(rawQuery);
-    if (!fts) return [];
+  searchMessages(
+    rawQuery: string,
+    filters?: { accountIds?: string[]; limit?: number; now?: Date }
+  ): ThreadSummary[] {
+    const parsed = parseNaturalSearchQuery(rawQuery, filters?.now);
+    const fts = parsed.freeText ? sanitizeFtsQuery(parsed.freeText) : '';
+    const hasStructuredFilters = Boolean(
+      parsed.fromFilter ||
+        parsed.toFilter ||
+        parsed.labelName ||
+        parsed.hasAttachment ||
+        parsed.isUnread ||
+        parsed.isStarred ||
+        parsed.isVip ||
+        parsed.dateFromIso ||
+        parsed.dateToIso
+    );
 
-    const conditions = ['m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)', 'm.is_trashed = 0'];
-    const params: SQLInputValue[] = [fts];
+    if (!fts && !hasStructuredFilters) return [];
+
+    const conditions = ['m.is_trashed = 0'];
+    const params: SQLInputValue[] = [];
+
+    if (fts) {
+      conditions.push('m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)');
+      params.push(fts);
+    }
+    if (parsed.fromFilter) {
+      const like = `%${parsed.fromFilter.toLowerCase()}%`;
+      conditions.push('(LOWER(m.from_email) LIKE ? OR LOWER(m.from_name) LIKE ?)');
+      params.push(like, like);
+    }
+    if (parsed.toFilter) {
+      const like = `%${parsed.toFilter.toLowerCase()}%`;
+      conditions.push('LOWER(m.to_json) LIKE ?');
+      params.push(like);
+    }
+    if (parsed.hasAttachment) {
+      conditions.push('m.has_attachments = 1');
+    }
+    if (parsed.isUnread) {
+      conditions.push('m.is_read = 0');
+    }
+    if (parsed.isStarred) {
+      conditions.push('m.is_starred = 1');
+    }
+    if (parsed.isVip) {
+      conditions.push(
+        'EXISTS (SELECT 1 FROM contacts c WHERE LOWER(c.email) = LOWER(m.from_email) AND c.is_vip = 1)'
+      );
+    }
+    if (parsed.labelName) {
+      const like = `%${parsed.labelName.toLowerCase()}%`;
+      conditions.push(
+        `EXISTS (
+          SELECT 1 FROM thread_labels tl
+          JOIN labels l ON l.id = tl.label_id
+          WHERE tl.thread_id = m.thread_id AND LOWER(l.name) LIKE ?
+        )`
+      );
+      params.push(like);
+    }
+    if (parsed.dateFromIso) {
+      conditions.push('m.date >= ?');
+      params.push(parsed.dateFromIso);
+    }
+    if (parsed.dateToIso) {
+      conditions.push('m.date <= ?');
+      params.push(parsed.dateToIso);
+    }
 
     if (filters?.accountIds && filters.accountIds.length > 0) {
       const placeholders = filters.accountIds.map(() => '?').join(', ');
@@ -635,16 +700,26 @@ export class MessagesRepo {
     return rows.map(mapMessage);
   }
 
-  listRecentInboxMessages(limit = 300): Message[] {
-    const rows = this.db
-      .prepare(
-        `SELECT m.* FROM messages m
-         JOIN folders f ON f.id = m.folder_id
-         WHERE f.role = 'inbox' AND m.is_trashed = 0 AND m.is_draft = 0
-         ORDER BY m.date DESC
-         LIMIT ?`
-      )
-      .all(limit) as unknown as MessageRow[];
+  listRecentInboxMessages(limit = 300, accountId?: string): Message[] {
+    const rows = accountId
+      ? (this.db
+          .prepare(
+            `SELECT m.* FROM messages m
+             JOIN folders f ON f.id = m.folder_id
+             WHERE f.role = 'inbox' AND m.is_trashed = 0 AND m.is_draft = 0 AND m.account_id = ?
+             ORDER BY m.date DESC
+             LIMIT ?`
+          )
+          .all(accountId, limit) as unknown as MessageRow[])
+      : (this.db
+          .prepare(
+            `SELECT m.* FROM messages m
+             JOIN folders f ON f.id = m.folder_id
+             WHERE f.role = 'inbox' AND m.is_trashed = 0 AND m.is_draft = 0
+             ORDER BY m.date DESC
+             LIMIT ?`
+          )
+          .all(limit) as unknown as MessageRow[]);
     return rows.map(mapMessage);
   }
 

@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from 'react';
-import { Calendar, Mail, Search, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Calendar, Mail, Search, Sparkles, X } from 'lucide-react';
 import type { UnifiedSearchResults } from '../../../shared/types';
+import { parseNaturalSearchQuery } from '../../../shared/nlParser';
 import { useAppStore } from '../../store/appStore';
 
 export function UnifiedSearchModal(): React.ReactElement | null {
   const searchOpen = useAppStore((s) => s.searchOpen);
+  const searchInitialQuery = useAppStore((s) => s.searchInitialQuery);
   const setSearchOpen = useAppStore((s) => s.setSearchOpen);
   const accounts = useAppStore((s) => s.accounts);
   const selectThread = useAppStore((s) => s.selectThread);
@@ -15,6 +17,15 @@ export function UnifiedSearchModal(): React.ReactElement | null {
   const [query, setQuery] = useState('');
   const [accountFilter, setAccountFilter] = useState<string>('');
   const [results, setResults] = useState<UnifiedSearchResults>({ messages: [], events: [] });
+
+  useEffect(() => {
+    if (searchOpen && searchInitialQuery) {
+      setQuery(searchInitialQuery);
+      useAppStore.setState({ searchInitialQuery: '' });
+    }
+  }, [searchOpen, searchInitialQuery]);
+
+  const parsedQuery = useMemo(() => parseNaturalSearchQuery(query), [query]);
 
   useEffect(() => {
     if (!searchOpen) return;
@@ -58,7 +69,7 @@ export function UnifiedSearchModal(): React.ReactElement | null {
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search emails and calendar events..."
+            placeholder="Search emails and calendar events (e.g. from:elena is:unread last week)..."
             className="flex-1 bg-transparent text-sm outline-none"
           />
           <select
@@ -85,11 +96,30 @@ export function UnifiedSearchModal(): React.ReactElement | null {
           </button>
         </div>
 
+        {parsedQuery.activeChips.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 border-b px-4 py-2 text-[11px]">
+            <Sparkles className="h-3 w-3 text-indigo-400" />
+            {parsedQuery.activeChips.map((chip) => (
+              <span
+                key={chip}
+                className="rounded-full bg-indigo-500/15 px-2 py-0.5 font-medium text-indigo-300"
+              >
+                {chip}
+              </span>
+            ))}
+          </div>
+        )}
+
         <div className="max-h-[460px] overflow-y-auto p-3 text-xs">
           {!query.trim() ? (
-            <p className="py-10 text-center text-slate-500">
-              Instant SQLite FTS5 full-text search across every connected inbox and calendar.
-            </p>
+            <div className="space-y-2 py-8 text-center text-slate-500">
+              <p>Instant SQLite FTS5 &amp; natural-language search across every inbox and calendar.</p>
+              <p className="text-[11px] text-slate-400">
+                Try: <code className="rounded bg-slate-500/15 px-1.5 py-0.5">from:elena is:unread</code>{' '}
+                · <code className="rounded bg-slate-500/15 px-1.5 py-0.5">has:attachment last week</code>{' '}
+                · <code className="rounded bg-slate-500/15 px-1.5 py-0.5">is:vip today</code>
+              </p>
+            </div>
           ) : results.messages.length === 0 && results.events.length === 0 ? (
             <p className="py-10 text-center text-slate-500">No matches for &ldquo;{query}&rdquo;.</p>
           ) : (
@@ -153,13 +183,16 @@ export function UnifiedSearchModal(): React.ReactElement | null {
                             description: ev.description,
                             location: ev.location,
                             meetingUrl: ev.meetingUrl,
-                            startAt: ev.startAt,
-                            endAt: ev.endAt,
+                            startAt: ev.baseStartAt ?? ev.startAt,
+                            endAt: ev.baseEndAt ?? ev.endAt,
                             isAllDay: ev.isAllDay,
                             rrule: ev.rrule,
                             attendees: ev.attendees,
                             reminderMinutes: ev.reminderMinutes,
-                            sourceMessageId: ev.sourceMessageId
+                            sourceMessageId: ev.sourceMessageId,
+                            mirrorRuleId: ev.mirrorRuleId ?? null,
+                            occurrenceOriginalStartAt: ev.rrule ? ev.startAt : undefined,
+                            occurrenceOriginalEndAt: ev.rrule ? ev.endAt : undefined
                           });
                           setSearchOpen(false);
                         }}

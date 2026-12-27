@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Settings,
   Sun,
+  Sunrise,
   Users,
   WalletCards
 } from 'lucide-react';
@@ -19,6 +20,7 @@ const NAV_ITEMS: Array<{
   shortcut: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
+  { id: 'briefing', label: 'Daily Briefing', shortcut: 'Ctrl+0', icon: Sunrise },
   { id: 'mail', label: 'Unified Mail', shortcut: 'Ctrl+1', icon: Mail },
   { id: 'calendar', label: 'Unified Calendar', shortcut: 'Ctrl+2', icon: Calendar },
   { id: 'split', label: 'Split Mail + Calendar', shortcut: 'Ctrl+3', icon: Columns2 },

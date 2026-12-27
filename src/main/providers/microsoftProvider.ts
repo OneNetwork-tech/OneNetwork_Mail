@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import type {
   Attachment,
   OAuthTokens,
+  OutOfOfficeConfig,
   OutboxMutation,
   RsvpStatus,
   SendMailInput
@@ -10,7 +11,7 @@ import { classifyFocused } from '../domain/focusedClassifier';
 import { runOAuthLoopbackFlow } from './oauthLoopback';
 import { ReauthRequiredError, type ProviderAdapter, type ProviderContext, type SyncResult } from './types';
 
-const MS_SCOPES = [
+const BASE_MS_SCOPES = [
   'openid',
   'profile',
   'email',
@@ -20,6 +21,8 @@ const MS_SCOPES = [
   'Mail.Send',
   'Calendars.ReadWrite'
 ];
+
+const MS_SCOPES = [...BASE_MS_SCOPES, 'MailboxSettings.ReadWrite'];
 
 export class MicrosoftProvider implements ProviderAdapter {
   constructor(private readonly fetchImpl: typeof fetch = fetch) {}
@@ -90,7 +93,7 @@ export class MicrosoftProvider implements ProviderAdapter {
       grant_type: 'refresh_token',
       client_id: settings.microsoftClientId,
       refresh_token: tokens.refreshToken,
-      scope: MS_SCOPES.join(' ')
+      scope: tokens.scope || BASE_MS_SCOPES.join(' ')
     });
 
     const res = await this.fetchImpl(tokenUrl, {
@@ -394,7 +397,12 @@ export class MicrosoftProvider implements ProviderAdapter {
           subject: input.subject,
           body: { contentType: 'HTML', content: input.bodyHtml || input.bodyText },
           toRecipients: input.to.map((a) => ({ emailAddress: { address: a.email, name: a.name } })),
-          ccRecipients: (input.cc ?? []).map((a) => ({ emailAddress: { address: a.email, name: a.name } }))
+          ccRecipients: (input.cc ?? []).map((a) => ({ emailAddress: { address: a.email, name: a.name } })),
+          ...(input.autoSubmitted
+            ? {
+                internetMessageHeaders: [{ name: 'X-Auto-Response-Suppress', value: 'All' }]
+              }
+            : {})
         }
       })
     });
@@ -530,5 +538,49 @@ export class MicrosoftProvider implements ProviderAdapter {
     } else if (mutation.entityType === 'rsvp' && mutation.action === 'rsvp_reply') {
       await this.rsvpInvite(ctx, mutation.payload as Parameters<MicrosoftProvider['rsvpInvite']>[1]);
     }
+  }
+
+  async setOutOfOffice(
+    ctx: ProviderContext,
+    config: OutOfOfficeConfig
+  ): Promise<{ syncedRemote: boolean; remoteNote?: string }> {
+    const token = await this.ensureAccessToken(ctx);
+    const res = await this.fetchImpl('https://graph.microsoft.com/v1.0/me/mailboxSettings', {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        automaticRepliesSetting: {
+          status: config.enabled ? 'scheduled' : 'disabled',
+          externalAudience: config.internalOnly ? 'none' : 'all',
+          scheduledStartDateTime: {
+            dateTime: config.startAt.replace(/Z$/, ''),
+            timeZone: 'UTC'
+          },
+          scheduledEndDateTime: {
+            dateTime: config.endAt.replace(/Z$/, ''),
+            timeZone: 'UTC'
+          },
+          internalReplyMessage: config.bodyText,
+          externalReplyMessage: config.internalOnly ? '' : config.bodyText
+        }
+      })
+    });
+    if (res.status === 403) {
+      return {
+        syncedRemote: false,
+        remoteNote:
+          'Re-authenticate Microsoft account to enable server-side OOO sync; local desktop OOO is active.'
+      };
+    }
+    if (!res.ok) {
+      return {
+        syncedRemote: false,
+        remoteNote: `Microsoft OOO sync returned HTTP ${res.status}; local desktop OOO is active.`
+      };
+    }
+    return { syncedRemote: true };
   }
 }

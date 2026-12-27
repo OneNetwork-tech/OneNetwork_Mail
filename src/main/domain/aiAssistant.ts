@@ -200,3 +200,81 @@ export async function generateMeetingBrief(
     usedLocalFallback: true
   };
 }
+
+export async function generateDailyBriefingSummary(
+  input: {
+    greeting: string;
+    meetingsCount: number;
+    conflictCount: number;
+    nextMeetingTitle?: string;
+    nextMeetingTime?: string;
+    unreadVipCount: number;
+    dueFollowUpCount: number;
+    openTasksCount: number;
+    highPriorityTasksCount: number;
+    vipSubjects: string[];
+    taskTitles: string[];
+  },
+  config: AiRuntimeConfig,
+  enhanceWithAi = false,
+  fetchImpl: typeof fetch = fetch
+): Promise<{ summary: string; usedLocalFallback: boolean }> {
+  if (enhanceWithAi) {
+    const prompt = [
+      `Write a concise 2-sentence proactive executive daily briefing.`,
+      `Meetings today: ${input.meetingsCount} (${input.conflictCount} overlaps).`,
+      input.nextMeetingTitle ? `Next meeting: ${input.nextMeetingTitle} at ${input.nextMeetingTime}.` : '',
+      `Unread VIP emails (${input.unreadVipCount}): ${input.vipSubjects.slice(0, 4).join('; ') || 'none'}.`,
+      `Due follow-ups: ${input.dueFollowUpCount}.`,
+      `Open tasks (${input.openTasksCount}, ${input.highPriorityTasksCount} high priority): ${input.taskTitles.slice(0, 4).join('; ') || 'none'}.`
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const external = await callExternalLlm(prompt, config, fetchImpl);
+    if (external) {
+      return { summary: external, usedLocalFallback: false };
+    }
+  }
+
+  const parts: string[] = [];
+  if (input.meetingsCount > 0) {
+    const conflictNote =
+      input.conflictCount > 0
+        ? ` including ${input.conflictCount} overlapping conflict${input.conflictCount === 1 ? '' : 's'}`
+        : '';
+    parts.push(
+      `You have ${input.meetingsCount} meeting${input.meetingsCount === 1 ? '' : 's'} today${conflictNote}${
+        input.nextMeetingTitle ? ` (next: "${input.nextMeetingTitle}" at ${input.nextMeetingTime})` : ''
+      }.`
+    );
+  } else {
+    parts.push('Your calendar is wide open today — great time for deep work.');
+  }
+
+  const mailParts: string[] = [];
+  if (input.unreadVipCount > 0) {
+    mailParts.push(`${input.unreadVipCount} unread VIP email${input.unreadVipCount === 1 ? '' : 's'}`);
+  }
+  if (input.dueFollowUpCount > 0) {
+    mailParts.push(`${input.dueFollowUpCount} due follow-up${input.dueFollowUpCount === 1 ? '' : 's'}`);
+  }
+  if (input.openTasksCount > 0) {
+    mailParts.push(
+      `${input.openTasksCount} open task${input.openTasksCount === 1 ? '' : 's'}${
+        input.highPriorityTasksCount > 0 ? ` (${input.highPriorityTasksCount} high priority)` : ''
+      }`
+    );
+  }
+
+  if (mailParts.length > 0) {
+    parts.push(`Focus items: ${mailParts.join(', ')}.`);
+  } else {
+    parts.push('Inbox VIPs, follow-ups, and tasks are all caught up.');
+  }
+
+  return {
+    summary: parts.join(' '),
+    usedLocalFallback: true
+  };
+}

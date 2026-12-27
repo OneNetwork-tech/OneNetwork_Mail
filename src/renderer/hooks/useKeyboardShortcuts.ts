@@ -30,6 +30,11 @@ export function useKeyboardShortcuts(): void {
         store.setSearchOpen(true);
         return;
       }
+      if (ctrl && e.key === '0') {
+        e.preventDefault();
+        store.setActiveView('briefing');
+        return;
+      }
       if (ctrl && e.key === '1') {
         e.preventDefault();
         store.setActiveView('mail');
@@ -77,6 +82,11 @@ export function useKeyboardShortcuts(): void {
 
       if (pendingG.current > 0 && now - pendingG.current < 900) {
         pendingG.current = 0;
+        if (key === 'b') {
+          e.preventDefault();
+          store.setActiveView('briefing');
+          return;
+        }
         if (key === 'm') {
           e.preventDefault();
           store.setActiveView('mail');

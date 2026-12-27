@@ -24,7 +24,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   focusTimeCalendarId: '',
   focusTimeDailyMinutes: 120,
   focusTimeStartHour: 9,
-  focusTimeEndHour: 12
+  focusTimeEndHour: 12,
+  openBriefingOnStartup: false
 };
 
 const GOOGLE_SECRET_KEY = 'googleClientSecretRef';

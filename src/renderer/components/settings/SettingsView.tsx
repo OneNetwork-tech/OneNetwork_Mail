@@ -1,18 +1,48 @@
 import React, { useEffect, useState } from 'react';
 import DOMPurify from 'dompurify';
-import { FileText, HelpCircle, PenTool, Play, Plus, Save, Shield, Sparkles, Trash2 } from 'lucide-react';
-import type { AiProvider, MailRule, MailRuleMatchField } from '../../../shared/types';
+import {
+  FileText,
+  HelpCircle,
+  PenTool,
+  Plane,
+  Play,
+  Plus,
+  Save,
+  Shield,
+  Sparkles,
+  Trash2,
+  X
+} from 'lucide-react';
+import type {
+  AiProvider,
+  MailRule,
+  MailRuleCondition,
+  MailRuleMatchField,
+  MailRuleMatchMode,
+  MailRuleOperator
+} from '../../../shared/types';
 import { useAppStore } from '../../store/appStore';
+
+function toLocalDateTimeValue(iso?: string): string {
+  const d = iso ? new Date(iso) : new Date();
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
+    d.getHours()
+  )}:${pad(d.getMinutes())}`;
+}
 
 export function SettingsView(): React.ReactElement {
   const settings = useAppStore((s) => s.settings);
   const accounts = useAppStore((s) => s.accounts);
+  const labels = useAppStore((s) => s.labels);
   const signatures = useAppStore((s) => s.signatures);
   const templates = useAppStore((s) => s.templates);
+  const oooConfigs = useAppStore((s) => s.oooConfigs);
   const saveSignature = useAppStore((s) => s.saveSignature);
   const deleteSignature = useAppStore((s) => s.deleteSignature);
   const saveTemplate = useAppStore((s) => s.saveTemplate);
   const deleteTemplate = useAppStore((s) => s.deleteTemplate);
+  const saveOooConfig = useAppStore((s) => s.saveOooConfig);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const refreshThreads = useAppStore((s) => s.refreshThreads);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -38,6 +68,9 @@ export function SettingsView(): React.ReactElement {
   );
   const [closeToTray, setCloseToTray] = useState(settings.closeToTray);
   const [startWithWindows, setStartWithWindows] = useState(Boolean(settings.startWithWindows));
+  const [openBriefingOnStartup, setOpenBriefingOnStartup] = useState(
+    Boolean(settings.openBriefingOnStartup)
+  );
   const [undoSendSeconds, setUndoSendSeconds] = useState(settings.undoSendSeconds ?? 10);
   const [blockRemoteImagesByDefault, setBlockRemoteImagesByDefault] = useState(
     settings.blockRemoteImagesByDefault
@@ -53,14 +86,29 @@ export function SettingsView(): React.ReactElement {
   const [aiApiKey, setAiApiKey] = useState('');
   const [showOAuthGuide, setShowOAuthGuide] = useState(false);
 
-  // Inbox Rules state
+  // Compound Inbox Rules state
   const [rules, setRules] = useState<MailRule[]>([]);
   const [ruleName, setRuleName] = useState('');
-  const [ruleField, setRuleField] = useState<MailRuleMatchField>('from_email');
-  const [ruleValue, setRuleValue] = useState('');
+  const [ruleMatchMode, setRuleMatchMode] = useState<MailRuleMatchMode>('all');
+  const [ruleConditions, setRuleConditions] = useState<MailRuleCondition[]>([
+    { field: 'from_email', operator: 'contains', value: '' }
+  ]);
   const [ruleActionArchive, setRuleActionArchive] = useState(true);
   const [ruleActionStar, setRuleActionStar] = useState(false);
   const [ruleActionRead, setRuleActionRead] = useState(false);
+  const [ruleApplyLabelId, setRuleApplyLabelId] = useState('');
+
+  // Out-of-Office Auto-Responder state
+  const [oooAccountId, setOooAccountId] = useState(mailAccounts[0]?.id ?? '');
+  const [oooEnabled, setOooEnabled] = useState(false);
+  const [oooStartStr, setOooStartStr] = useState(() => toLocalDateTimeValue());
+  const [oooEndStr, setOooEndStr] = useState(() =>
+    toLocalDateTimeValue(new Date(Date.now() + 3 * 86_400_000).toISOString())
+  );
+  const [oooSubject, setOooSubject] = useState('Out of Office');
+  const [oooBody, setOooBody] = useState('');
+  const [oooInternalOnly, setOooInternalOnly] = useState(false);
+  const [oooStatusNote, setOooStatusNote] = useState<string | null>(null);
 
   useEffect(() => {
     setTheme(settings.theme);
@@ -70,6 +118,7 @@ export function SettingsView(): React.ReactElement {
     setSyncMaxMessagesPerFolder(settings.syncMaxMessagesPerFolder);
     setCloseToTray(settings.closeToTray);
     setStartWithWindows(Boolean(settings.startWithWindows));
+    setOpenBriefingOnStartup(Boolean(settings.openBriefingOnStartup));
     setUndoSendSeconds(settings.undoSendSeconds ?? 10);
     setBlockRemoteImagesByDefault(settings.blockRemoteImagesByDefault);
     setGoogleClientId(settings.googleClientId);
@@ -86,6 +135,26 @@ export function SettingsView(): React.ReactElement {
     setAiModel(settings.aiModel ?? 'gemini-2.5-flash');
     setAiBaseUrl(settings.aiBaseUrl ?? '');
   }, [settings]);
+
+  useEffect(() => {
+    const targetId = oooAccountId || mailAccounts[0]?.id || '';
+    if (!targetId) return;
+    if (!oooAccountId) setOooAccountId(targetId);
+    const existing = oooConfigs.find((c) => c.accountId === targetId);
+    if (existing) {
+      setOooEnabled(existing.enabled);
+      setOooStartStr(toLocalDateTimeValue(existing.startAt));
+      setOooEndStr(toLocalDateTimeValue(existing.endAt));
+      setOooSubject(existing.subject);
+      setOooBody(existing.bodyText);
+      setOooInternalOnly(existing.internalOnly);
+    } else {
+      setOooEnabled(false);
+      setOooSubject('Out of Office');
+      setOooBody('');
+      setOooInternalOnly(false);
+    }
+  }, [oooAccountId, oooConfigs, mailAccounts.length]);
 
   useEffect(() => {
     void window.meridian?.listRules?.().then((list) => {
@@ -106,6 +175,7 @@ export function SettingsView(): React.ReactElement {
       syncMaxMessagesPerFolder: Number(syncMaxMessagesPerFolder),
       closeToTray,
       startWithWindows,
+      openBriefingOnStartup,
       undoSendSeconds: Number(undoSendSeconds),
       blockRemoteImagesByDefault,
       googleClientId: googleClientId.trim(),
@@ -122,23 +192,79 @@ export function SettingsView(): React.ReactElement {
     pushToast({ tone: 'success', title: 'Settings saved' });
   };
 
+  const updateCondition = (idx: number, patch: Partial<MailRuleCondition>): void => {
+    setRuleConditions((prev) =>
+      prev.map((c, i) => {
+        if (i !== idx) return c;
+        const next = { ...c, ...patch };
+        if (patch.field === 'has_attachment' && !next.value) {
+          next.value = 'true';
+          next.operator = 'equals';
+        }
+        return next;
+      })
+    );
+  };
+
   const handleAddRule = async (): Promise<void> => {
-    if (!ruleValue.trim() || !window.meridian?.saveRule) return;
+    if (!window.meridian?.saveRule) return;
+    const validConditions = ruleConditions
+      .map((c) => ({
+        field: c.field,
+        operator: c.operator,
+        value: c.field === 'has_attachment' ? c.value || 'true' : c.value.trim()
+      }))
+      .filter((c) => c.value.length > 0);
+    if (validConditions.length === 0) return;
+
+    const primary = validConditions[0];
     const saved = await window.meridian.saveRule({
-      name: ruleName.trim() || `Match ${ruleValue.trim()}`,
+      name: ruleName.trim() || `Match ${primary.value}`,
       enabled: true,
-      matchField: ruleField,
-      matchValue: ruleValue.trim(),
+      matchField: primary.field,
+      matchValue: primary.value,
+      matchMode: ruleMatchMode,
+      conditions: validConditions,
       actions: {
         isArchived: ruleActionArchive ? true : undefined,
         isStarred: ruleActionStar ? true : undefined,
-        isRead: ruleActionRead ? true : undefined
+        isRead: ruleActionRead ? true : undefined,
+        applyLabelId: ruleApplyLabelId || undefined
       }
     });
     setRules((prev) => [...prev, saved]);
     setRuleName('');
-    setRuleValue('');
+    setRuleMatchMode('all');
+    setRuleConditions([{ field: 'from_email', operator: 'contains', value: '' }]);
+    setRuleApplyLabelId('');
     pushToast({ tone: 'success', title: `Rule "${saved.name}" created` });
+  };
+
+  const handleSaveOoo = async (): Promise<void> => {
+    const targetId = oooAccountId || mailAccounts[0]?.id;
+    if (!targetId) return;
+    const startDate = new Date(oooStartStr);
+    const endDate = new Date(oooEndStr);
+    if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime()) || endDate < startDate) {
+      setOooStatusNote('End date/time must be after start date/time.');
+      return;
+    }
+    const res = await saveOooConfig({
+      accountId: targetId,
+      enabled: oooEnabled,
+      startAt: startDate.toISOString(),
+      endAt: endDate.toISOString(),
+      subject: oooSubject.trim() || 'Out of Office',
+      bodyText: oooBody,
+      internalOnly: oooInternalOnly
+    });
+    if (res) {
+      setOooStatusNote(
+        res.syncedRemote
+          ? 'Synced natively to your mail server.'
+          : res.remoteNote || 'Saved for local desktop auto-responder.'
+      );
+    }
   };
 
   const handleRunRules = async (): Promise<void> => {
@@ -252,6 +378,22 @@ export function SettingsView(): React.ReactElement {
           </label>
 
           <label className="flex items-center justify-between rounded-xl border p-3">
+            <div>
+              <div className="font-medium">Open Daily Briefing on startup</div>
+              <div className="text-slate-400">
+                Start each morning on your proactive schedule, VIP inbox, follow-ups, and tasks summary.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Open Daily Briefing on startup"
+              checked={openBriefingOnStartup}
+              onChange={(e) => setOpenBriefingOnStartup(e.target.checked)}
+              className="h-4 w-4 accent-indigo-600"
+            />
+          </label>
+
+          <label className="flex items-center justify-between rounded-xl border p-3">
             <div className="flex items-center gap-2.5">
               <Shield className="h-4 w-4 text-emerald-400" />
               <div>
@@ -343,13 +485,13 @@ export function SettingsView(): React.ReactElement {
           )}
         </section>
 
-        {/* Inbox Automation Rules */}
+        {/* Compound Inbox Automation Rules */}
         <section className="space-y-4 rounded-2xl border p-5" style={{ backgroundColor: 'var(--bg-panel)' }}>
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-sm font-semibold">Inbox Automation Rules</h2>
+              <h2 className="text-sm font-semibold">Inbox Automation Rules (AND / OR)</h2>
               <p className="text-slate-400">
-                Automatically archive, star, or mark read matching messages on every sync.
+                Combine multiple conditions to automatically archive, star, mark read, or label incoming mail.
               </p>
             </div>
             <button
@@ -362,7 +504,7 @@ export function SettingsView(): React.ReactElement {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 gap-2 md:grid-cols-4">
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
             <input
               type="text"
               value={ruleName}
@@ -372,89 +514,382 @@ export function SettingsView(): React.ReactElement {
               style={{ backgroundColor: 'var(--bg-app)' }}
             />
             <select
-              aria-label="Rule match field"
-              value={ruleField}
-              onChange={(e) => setRuleField(e.target.value as MailRuleMatchField)}
+              aria-label="Rule match mode"
+              value={ruleMatchMode}
+              onChange={(e) => setRuleMatchMode(e.target.value as MailRuleMatchMode)}
               className="h-9 rounded-lg border px-2.5"
               style={{ backgroundColor: 'var(--bg-app)' }}
             >
-              <option value="from_email">From email contains</option>
-              <option value="from_domain">Sender domain is</option>
-              <option value="subject">Subject contains</option>
-              <option value="from_name">Sender name contains</option>
+              <option value="all">Match ALL conditions (AND)</option>
+              <option value="any">Match ANY condition (OR)</option>
             </select>
-            <input
-              type="text"
-              aria-label="Rule match value"
-              value={ruleValue}
-              onChange={(e) => setRuleValue(e.target.value)}
-              placeholder="e.g. @stripe.com"
-              className="h-9 rounded-lg border px-3"
-              style={{ backgroundColor: 'var(--bg-app)' }}
-            />
+            <button
+              type="button"
+              onClick={() =>
+                setRuleConditions((prev) => [
+                  ...prev,
+                  { field: 'subject', operator: 'contains', value: '' }
+                ])
+              }
+              className="flex h-9 items-center justify-center gap-1 rounded-lg border font-medium text-slate-300 hover:border-indigo-500/50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Condition
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            {ruleConditions.map((cond, idx) => (
+              <div key={idx} className="grid grid-cols-1 gap-2 md:grid-cols-12">
+                <select
+                  aria-label={idx === 0 ? 'Rule match field' : `Rule condition ${idx + 1} field`}
+                  value={cond.field}
+                  onChange={(e) =>
+                    updateCondition(idx, { field: e.target.value as MailRuleMatchField })
+                  }
+                  className="h-9 rounded-lg border px-2.5 md:col-span-4"
+                  style={{ backgroundColor: 'var(--bg-app)' }}
+                >
+                  <option value="from_email">From email</option>
+                  <option value="from_domain">Sender domain</option>
+                  <option value="subject">Subject</option>
+                  <option value="from_name">Sender name</option>
+                  <option value="has_attachment">Has attachment</option>
+                  <option value="account_id">Account</option>
+                </select>
+                <select
+                  aria-label={`Rule condition ${idx + 1} operator`}
+                  value={cond.operator}
+                  onChange={(e) =>
+                    updateCondition(idx, { operator: e.target.value as MailRuleOperator })
+                  }
+                  className="h-9 rounded-lg border px-2 md:col-span-3"
+                  style={{ backgroundColor: 'var(--bg-app)' }}
+                >
+                  <option value="contains">contains</option>
+                  <option value="equals">equals</option>
+                  <option value="not_contains">does not contain</option>
+                </select>
+                {cond.field === 'has_attachment' ? (
+                  <select
+                    aria-label={idx === 0 ? 'Rule match value' : `Rule condition ${idx + 1} value`}
+                    value={cond.value || 'true'}
+                    onChange={(e) => updateCondition(idx, { value: e.target.value })}
+                    className="h-9 rounded-lg border px-2.5 md:col-span-4"
+                    style={{ backgroundColor: 'var(--bg-app)' }}
+                  >
+                    <option value="true">Yes (has attachment)</option>
+                    <option value="false">No attachment</option>
+                  </select>
+                ) : cond.field === 'account_id' ? (
+                  <select
+                    aria-label={idx === 0 ? 'Rule match value' : `Rule condition ${idx + 1} value`}
+                    value={cond.value}
+                    onChange={(e) => updateCondition(idx, { value: e.target.value })}
+                    className="h-9 rounded-lg border px-2.5 md:col-span-4"
+                    style={{ backgroundColor: 'var(--bg-app)' }}
+                  >
+                    <option value="">Select account...</option>
+                    {mailAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} ({acc.email})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    aria-label={idx === 0 ? 'Rule match value' : `Rule condition ${idx + 1} value`}
+                    value={cond.value}
+                    onChange={(e) => updateCondition(idx, { value: e.target.value })}
+                    placeholder="e.g. @stripe.com"
+                    className="h-9 rounded-lg border px-3 md:col-span-4"
+                    style={{ backgroundColor: 'var(--bg-app)' }}
+                  />
+                )}
+                <div className="flex items-center justify-end md:col-span-1">
+                  {ruleConditions.length > 1 && (
+                    <button
+                      type="button"
+                      aria-label={`Remove condition ${idx + 1}`}
+                      onClick={() =>
+                        setRuleConditions((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      className="rounded p-1.5 text-slate-400 hover:text-rose-400"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-4 text-slate-300">
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={ruleActionArchive}
+                  onChange={(e) => setRuleActionArchive(e.target.checked)}
+                  className="accent-indigo-600"
+                />
+                Auto-archive
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={ruleActionStar}
+                  onChange={(e) => setRuleActionStar(e.target.checked)}
+                  className="accent-indigo-600"
+                />
+                Auto-star
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={ruleActionRead}
+                  onChange={(e) => setRuleActionRead(e.target.checked)}
+                  className="accent-indigo-600"
+                />
+                Mark as read
+              </label>
+              <select
+                aria-label="Rule apply label"
+                value={ruleApplyLabelId}
+                onChange={(e) => setRuleApplyLabelId(e.target.value)}
+                className="h-8 rounded-lg border px-2 text-xs"
+                style={{ backgroundColor: 'var(--bg-app)' }}
+              >
+                <option value="">No label</option>
+                {labels.map((lbl) => (
+                  <option key={lbl.id} value={lbl.id}>
+                    Label: {lbl.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <button
               type="button"
               onClick={() => void handleAddRule()}
-              className="flex h-9 items-center justify-center gap-1 rounded-lg bg-indigo-600/20 font-semibold text-indigo-400 hover:bg-indigo-600 hover:text-white"
+              className="flex h-9 items-center justify-center gap-1 rounded-lg bg-indigo-600/20 px-4 font-semibold text-indigo-400 hover:bg-indigo-600 hover:text-white"
             >
               <Plus className="h-3.5 w-3.5" />
               Add Rule
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4 text-slate-300">
-            <label className="flex items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={ruleActionArchive}
-                onChange={(e) => setRuleActionArchive(e.target.checked)}
-                className="accent-indigo-600"
-              />
-              Auto-archive
-            </label>
-            <label className="flex items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={ruleActionStar}
-                onChange={(e) => setRuleActionStar(e.target.checked)}
-                className="accent-indigo-600"
-              />
-              Auto-star
-            </label>
-            <label className="flex items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={ruleActionRead}
-                onChange={(e) => setRuleActionRead(e.target.checked)}
-                className="accent-indigo-600"
-              />
-              Mark as read
-            </label>
-          </div>
-
           {rules.length > 0 && (
             <div className="divide-y rounded-xl border">
-              {rules.map((r) => (
-                <div key={r.id} className="flex items-center justify-between px-3 py-2">
-                  <div>
-                    <span className="font-semibold">{r.name}</span>
-                    <span className="ml-2 text-slate-400">
-                      when {r.matchField.replace('_', ' ')} matches &ldquo;{r.matchValue}&rdquo;
-                    </span>
+              {rules.map((r) => {
+                const conds = r.conditions?.length
+                  ? r.conditions
+                  : [{ field: r.matchField, operator: 'contains' as const, value: r.matchValue }];
+                const lblName = r.actions.applyLabelId
+                  ? labels.find((l) => l.id === r.actions.applyLabelId)?.name
+                  : null;
+                return (
+                  <div key={r.id} className="flex items-center justify-between gap-2 px-3 py-2">
+                    <div className="min-w-0">
+                      <span className="font-semibold">{r.name}</span>
+                      <span className="ml-2 rounded bg-slate-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-300">
+                        {r.matchMode === 'any' ? 'OR' : 'AND'}
+                      </span>
+                      <span className="ml-2 text-slate-400">
+                        {conds
+                          .map((c) => `${c.field.replace('_', ' ')} ${c.operator.replace('_', ' ')} "${c.value}"`)
+                          .join(r.matchMode === 'any' ? ' OR ' : ' AND ')}
+                      </span>
+                      {lblName && (
+                        <span className="ml-2 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300">
+                          + {lblName}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={`Delete rule ${r.name}`}
+                      onClick={async () => {
+                        await window.meridian?.deleteRule?.(r.id);
+                        setRules((prev) => prev.filter((item) => item.id !== r.id));
+                      }}
+                      className="rounded p-1 text-slate-400 hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    aria-label={`Delete rule ${r.name}`}
-                    onClick={async () => {
-                      await window.meridian?.deleteRule?.(r.id);
-                      setRules((prev) => prev.filter((item) => item.id !== r.id));
-                    }}
-                    className="rounded p-1 text-slate-400 hover:text-rose-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Per-Account Out-of-Office Auto-Responders */}
+        <section className="space-y-4 rounded-2xl border p-5" style={{ backgroundColor: 'var(--bg-panel)' }}>
+          {(() => {
+            const activeOoo = oooConfigs.find(
+              (c) => c.accountId === (oooAccountId || mailAccounts[0]?.id)
+            );
+            const badgeText =
+              activeOoo?.enabled && activeOoo.remoteSyncedAt
+                ? 'Server-synced'
+                : !activeOoo?.enabled && activeOoo?.remoteSyncedAt
+                  ? 'Server OOO still active'
+                  : activeOoo?.enabled
+                    ? 'Desktop active'
+                    : 'Disabled';
+            const badgeTone =
+              activeOoo?.enabled && activeOoo.remoteSyncedAt
+                ? 'bg-emerald-500/15 text-emerald-300'
+                : !activeOoo?.enabled && activeOoo?.remoteSyncedAt
+                  ? 'bg-amber-500/20 text-amber-300'
+                  : activeOoo?.enabled
+                    ? 'bg-indigo-500/15 text-indigo-300'
+                    : 'bg-slate-500/15 text-slate-400';
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Plane className="h-4 w-4 text-emerald-400" />
+                  <div>
+                    <h2 className="text-sm font-semibold">Out-of-Office Auto-Responders</h2>
+                    <p className="text-slate-400">
+                      Loop-safe auto-replies per account (syncs natively to Gmail/Microsoft servers when authorized, or runs locally).
+                    </p>
+                  </div>
                 </div>
-              ))}
+                <span
+                  data-testid="ooo-status-badge"
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badgeTone}`}
+                >
+                  {badgeText}
+                </span>
+              </div>
+            );
+          })()}
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div>
+              <label htmlFor="ooo-account" className="mb-1 block font-medium text-slate-400">
+                OOO Account
+              </label>
+              <select
+                id="ooo-account"
+                aria-label="OOO account"
+                value={oooAccountId || mailAccounts[0]?.id || ''}
+                onChange={(e) => {
+                  setOooAccountId(e.target.value);
+                  setOooStatusNote(null);
+                }}
+                className="h-9 w-full rounded-lg border px-2.5"
+                style={{ backgroundColor: 'var(--bg-app)' }}
+              >
+                {mailAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} ({acc.email})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-end pb-1.5">
+              <label className="flex items-center gap-2 font-medium">
+                <input
+                  type="checkbox"
+                  aria-label="Enable Out-of-Office"
+                  checked={oooEnabled}
+                  onChange={(e) => setOooEnabled(e.target.checked)}
+                  className="h-4 w-4 accent-emerald-600"
+                />
+                <span>Enable Out-of-Office automatic replies</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div>
+              <label htmlFor="ooo-start" className="mb-1 block font-medium text-slate-400">
+                Starts
+              </label>
+              <input
+                id="ooo-start"
+                type="datetime-local"
+                value={oooStartStr}
+                onChange={(e) => setOooStartStr(e.target.value)}
+                className="h-9 w-full rounded-lg border px-2.5"
+                style={{ backgroundColor: 'var(--bg-app)' }}
+              />
+            </div>
+            <div>
+              <label htmlFor="ooo-end" className="mb-1 block font-medium text-slate-400">
+                Ends
+              </label>
+              <input
+                id="ooo-end"
+                type="datetime-local"
+                value={oooEndStr}
+                onChange={(e) => setOooEndStr(e.target.value)}
+                className="h-9 w-full rounded-lg border px-2.5"
+                style={{ backgroundColor: 'var(--bg-app)' }}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="ooo-subject" className="mb-1 block font-medium text-slate-400">
+              OOO Subject
+            </label>
+            <input
+              id="ooo-subject"
+              aria-label="OOO subject"
+              type="text"
+              value={oooSubject}
+              onChange={(e) => setOooSubject(e.target.value)}
+              placeholder="Out of Office"
+              className="h-9 w-full rounded-lg border px-3"
+              style={{ backgroundColor: 'var(--bg-app)' }}
+            />
+          </div>
+
+          <div>
+            <label htmlFor="ooo-body" className="mb-1 block font-medium text-slate-400">
+              OOO Message
+            </label>
+            <textarea
+              id="ooo-body"
+              aria-label="OOO message"
+              rows={3}
+              value={oooBody}
+              onChange={(e) => setOooBody(e.target.value)}
+              placeholder="Thanks for your email. I am currently out of office with limited access..."
+              className="w-full rounded-lg border p-2.5"
+              style={{ backgroundColor: 'var(--bg-app)' }}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                aria-label="Same-domain colleagues only"
+                checked={oooInternalOnly}
+                onChange={(e) => setOooInternalOnly(e.target.checked)}
+                className="accent-indigo-600"
+              />
+              <span>Only reply to same-domain colleagues</span>
+            </label>
+            <button
+              type="button"
+              onClick={() => void handleSaveOoo()}
+              className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 font-semibold text-white hover:bg-emerald-500"
+            >
+              <Save className="h-3.5 w-3.5" />
+              Save Out-of-Office
+            </button>
+          </div>
+
+          {oooStatusNote && (
+            <div className="rounded-lg bg-indigo-500/10 px-3 py-2 text-indigo-300">
+              {oooStatusNote}
             </div>
           )}
         </section>
