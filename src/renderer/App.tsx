@@ -9,6 +9,7 @@ import { AgendaRail } from './components/shell/AgendaRail';
 import { SplitWorkspace } from './components/shell/SplitWorkspace';
 import { ThreadList } from './components/mail/ThreadList';
 import { ThreadReader } from './components/mail/ThreadReader';
+import { QueueView } from './components/mail/QueueView';
 import { CalendarView } from './components/calendar/CalendarView';
 import { EventEditorModal } from './components/calendar/EventEditorModal';
 import { MailComposerModal } from './components/composer/MailComposerModal';
@@ -21,6 +22,7 @@ import { SettingsView } from './components/settings/SettingsView';
 export function App(): React.ReactElement {
   const bootstrap = useAppStore((s) => s.bootstrap);
   const activeView = useAppStore((s) => s.activeView);
+  const smartView = useAppStore((s) => s.smartView);
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const agendaRailOpen = useAppStore((s) => s.agendaRailOpen);
   const accounts = useAppStore((s) => s.accounts);
@@ -52,6 +54,7 @@ export function App(): React.ReactElement {
       ),
       api.onMailUpdated(() => {
         void useAppStore.getState().refreshThreads();
+        void useAppStore.getState().refreshM1Meta();
       }),
       api.onCalendarUpdated(() => {
         void useAppStore.getState().refreshEvents();
@@ -61,7 +64,14 @@ export function App(): React.ReactElement {
         if (action === 'compose') useAppStore.getState().openComposer();
         if (action === 'new_event') useAppStore.getState().openEventEditor();
         if (action === 'sync') void useAppStore.getState().triggerSync();
-      })
+      }),
+      ...(api.onUndoSendQueued
+        ? [
+            api.onUndoSendQueued((ev) => {
+              useAppStore.getState().receiveUndoSendQueued(ev);
+            })
+          ]
+        : [])
     ];
     return () => unsubs.forEach((fn) => fn());
   }, [bootstrap]);
@@ -114,8 +124,14 @@ export function App(): React.ReactElement {
           {activeView === 'mail' && (
             <>
               {!sidebarCollapsed && <Sidebar />}
-              <ThreadList />
-              <ThreadReader />
+              {smartView === 'scheduled' ? (
+                <QueueView />
+              ) : (
+                <>
+                  <ThreadList />
+                  <ThreadReader />
+                </>
+              )}
               {agendaRailOpen && <AgendaRail />}
             </>
           )}
