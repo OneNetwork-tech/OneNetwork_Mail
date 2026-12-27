@@ -2,6 +2,8 @@ import React from 'react';
 import {
   CalendarPlus,
   Command,
+  Copy,
+  Lock,
   Minus,
   PanelLeft,
   PanelRight,
@@ -32,6 +34,10 @@ export function TopBar(): React.ReactElement {
   const openComposer = useAppStore((s) => s.openComposer);
   const openEventEditor = useAppStore((s) => s.openEventEditor);
   const todayEvents = useAppStore((s) => s.todayEvents);
+  const appLockEnabled = useAppStore((s) => Boolean(s.settings.appLockEnabled));
+  const lockApp = useAppStore((s) => s.lockApp);
+  const isWindowMaximized = useAppStore((s) => s.isWindowMaximized);
+  const setWindowMaximized = useAppStore((s) => s.setWindowMaximized);
 
   // Count strictly today's schedule overlaps
   const conflictCount = todayEvents.filter(
@@ -124,6 +130,18 @@ export function TopBar(): React.ReactElement {
           </button>
         )}
 
+        {appLockEnabled && (
+          <button
+            type="button"
+            onClick={lockApp}
+            title="Lock App"
+            aria-label="Lock app"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-500/10 hover:text-amber-300"
+          >
+            <Lock className="h-4 w-4" />
+          </button>
+        )}
+
         {/* Native Windows Frameless Controls */}
         <div className="ml-2 flex items-center border-l pl-2">
           <button
@@ -136,11 +154,21 @@ export function TopBar(): React.ReactElement {
           </button>
           <button
             type="button"
-            aria-label="Maximize window"
-            onClick={() => void window.meridian?.windowToggleMaximize?.()}
+            aria-label={isWindowMaximized ? 'Restore window' : 'Maximize window'}
+            onClick={() => {
+              void window.meridian?.windowToggleMaximize?.().then((maximized) => {
+                if (typeof maximized === 'boolean') {
+                  setWindowMaximized(maximized);
+                }
+              });
+            }}
             className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-500/15 hover:text-slate-100"
           >
-            <Square className="h-3 w-3" />
+            {isWindowMaximized ? (
+              <Copy className="h-3 w-3" />
+            ) : (
+              <Square className="h-3 w-3" />
+            )}
           </button>
           <button
             type="button"

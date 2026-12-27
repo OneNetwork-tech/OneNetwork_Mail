@@ -30,10 +30,12 @@ export async function executeOneClickUnsubscribe(
   openBrowser: (targetUrl: string) => Promise<void> | void,
   fetchImpl: typeof fetch = fetch
 ): Promise<{ ok: boolean; method: 'post' | 'browser'; message: string }> {
-  if (oneClickPost && /^https?:\/\//i.test(url)) {
+  if (oneClickPost && /^https:\/\//i.test(url)) {
     try {
       const res = await fetchImpl(url, {
         method: 'POST',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(10_000),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: 'List-Unsubscribe=One-Click'
       });

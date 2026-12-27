@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Minus, Square, X } from 'lucide-react';
+import { Copy, Minus, Square, X } from 'lucide-react';
 import { useAppStore, type ComposerDraftState } from '../../store/appStore';
 import { MailComposerView, type MailComposerHandle } from '../composer/MailComposerView';
 import { ThreadReader } from '../mail/ThreadReader';
 import { EventEditorModal } from '../calendar/EventEditorModal';
+import { AppLockOverlay } from '../security/AppLockOverlay';
 
 export interface PopoutShellProps {
   hash?: string;
@@ -14,6 +15,9 @@ export function PopoutShell({ hash }: PopoutShellProps): React.ReactElement {
   const initialized = useAppStore((s) => s.initialized);
   const bootstrap = useAppStore((s) => s.bootstrap);
   const selectThread = useAppStore((s) => s.selectThread);
+  const isAppLocked = useAppStore((s) => s.isAppLocked);
+  const isWindowMaximized = useAppStore((s) => s.isWindowMaximized);
+  const setWindowMaximized = useAppStore((s) => s.setWindowMaximized);
   const toasts = useAppStore((s) => s.toasts);
   const dismissToast = useAppStore((s) => s.dismissToast);
 
@@ -34,6 +38,10 @@ export function PopoutShell({ hash }: PopoutShellProps): React.ReactElement {
         await bootstrap();
       }
       if (!active) return;
+      if (useAppStore.getState().isAppLocked) {
+        setLoading(false);
+        return;
+      }
 
       if (composerToken) {
         const consumed = await window.meridian?.consumePopoutDraft?.(composerToken);
@@ -67,6 +75,7 @@ export function PopoutShell({ hash }: PopoutShellProps): React.ReactElement {
     const unsubs = api
       ? [
           api.onMailUpdated(() => {
+            if (useAppStore.getState().isAppLocked) return;
             if (popoutThreadId) {
               const s = useAppStore.getState();
               void s.selectThread(popoutThreadId, {
@@ -75,7 +84,21 @@ export function PopoutShell({ hash }: PopoutShellProps): React.ReactElement {
               });
             }
             void useAppStore.getState().refreshM1Meta();
-          })
+          }),
+          ...(api.onWindowMaximized
+            ? [
+                api.onWindowMaximized((maximized) => {
+                  useAppStore.getState().setWindowMaximized(maximized);
+                })
+              ]
+            : []),
+          ...(api.onAppLockChanged
+            ? [
+                api.onAppLockChanged((locked) => {
+                  useAppStore.setState({ isAppLocked: locked });
+                })
+              ]
+            : [])
         ]
       : [];
 
@@ -93,7 +116,7 @@ export function PopoutShell({ hash }: PopoutShellProps): React.ReactElement {
       unsubs.forEach((fn) => fn());
       window.removeEventListener('beforeunload', onBeforeUnload);
     };
-  }, [initialized, bootstrap, composerToken, popoutThreadId, selectThread]);
+  }, [initialized, isAppLocked, bootstrap, composerToken, popoutThreadId, selectThread]);
 
   const handleCloseWindow = async (): Promise<void> => {
     if (composerToken && !closingRef.current) {
@@ -130,11 +153,17 @@ export function PopoutShell({ hash }: PopoutShellProps): React.ReactElement {
           </button>
           <button
             type="button"
-            aria-label="Maximize window"
-            onClick={() => void window.meridian?.windowToggleMaximize?.()}
+            aria-label={isWindowMaximized ? 'Restore window' : 'Maximize window'}
+            onClick={() => {
+              void window.meridian?.windowToggleMaximize?.().then((maximized) => {
+                if (typeof maximized === 'boolean') {
+                  setWindowMaximized(maximized);
+                }
+              });
+            }}
             className="flex h-7 w-8 items-center justify-center rounded text-slate-400 hover:bg-slate-500/15 hover:text-slate-100"
           >
-            <Square className="h-3 w-3" />
+            {isWindowMaximized ? <Copy className="h-3 w-3" /> : <Square className="h-3 w-3" />}
           </button>
           <button
             type="button"
@@ -176,6 +205,7 @@ export function PopoutShell({ hash }: PopoutShellProps): React.ReactElement {
       </div>
 
       <EventEditorModal />
+      <AppLockOverlay />
 
       {toasts.length > 0 && (
         <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2">

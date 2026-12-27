@@ -25,11 +25,26 @@ const DEFAULT_SETTINGS: AppSettings = {
   focusTimeDailyMinutes: 120,
   focusTimeStartHour: 9,
   focusTimeEndHour: 12,
-  openBriefingOnStartup: false
+  openBriefingOnStartup: false,
+  appLockEnabled: false,
+  appLockIdleMinutes: 15,
+  updateFeedUrl: ''
 };
 
 const GOOGLE_SECRET_KEY = 'googleClientSecretRef';
 const AI_KEY_SECRET_KEY = 'aiApiKeyRef';
+const APP_LOCK_PIN_HASH_KEY = 'appLockPinHash';
+const APP_LOCK_FAILED_ATTEMPTS_KEY = 'appLockFailedAttempts';
+const APP_LOCK_LOCKED_UNTIL_KEY = 'appLockLockedUntilMs';
+
+export const ALLOWED_RESTORE_SETTING_KEYS = new Set(
+  Object.keys(DEFAULT_SETTINGS).filter(
+    (k) =>
+      k !== 'googleClientSecretConfigured' &&
+      k !== 'aiApiKeyConfigured' &&
+      k !== 'appLockEnabled'
+  )
+);
 
 export class SettingsRepo {
   constructor(
@@ -61,29 +76,41 @@ export class SettingsRepo {
     const result: AppSettings = { ...DEFAULT_SETTINGS };
     let hasGoogleSecret = false;
     let hasAiKey = false;
+    let hasPinHash = false;
 
     for (const row of rows) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(row.value_json);
+      } catch {
+        continue;
+      }
       if (row.key === GOOGLE_SECRET_KEY) {
-        const val = JSON.parse(row.value_json) as string | null;
-        hasGoogleSecret = Boolean(val);
+        hasGoogleSecret = Boolean(parsed as string | null);
         continue;
       }
       if (row.key === AI_KEY_SECRET_KEY) {
-        const val = JSON.parse(row.value_json) as string | null;
-        hasAiKey = Boolean(val);
+        hasAiKey = Boolean(parsed as string | null);
+        continue;
+      }
+      if (row.key === APP_LOCK_PIN_HASH_KEY) {
+        hasPinHash = Boolean(parsed as string | null);
         continue;
       }
       if (
-        row.key in DEFAULT_SETTINGS &&
-        row.key !== 'googleClientSecretConfigured' &&
-        row.key !== 'aiApiKeyConfigured'
+        row.key === APP_LOCK_FAILED_ATTEMPTS_KEY ||
+        row.key === APP_LOCK_LOCKED_UNTIL_KEY
       ) {
-        (result as unknown as Record<string, unknown>)[row.key] = JSON.parse(row.value_json);
+        continue;
+      }
+      if (ALLOWED_RESTORE_SETTING_KEYS.has(row.key)) {
+        (result as unknown as Record<string, unknown>)[row.key] = parsed;
       }
     }
 
     result.googleClientSecretConfigured = hasGoogleSecret;
     result.aiApiKeyConfigured = hasAiKey;
+    result.appLockEnabled = hasPinHash;
     return result;
   }
 
@@ -107,13 +134,50 @@ export class SettingsRepo {
       if (
         key in DEFAULT_SETTINGS &&
         key !== 'googleClientSecretConfigured' &&
-        key !== 'aiApiKeyConfigured'
+        key !== 'aiApiKeyConfigured' &&
+        key !== 'appLockEnabled'
       ) {
         this.setRaw(key, value);
       }
     }
 
     return this.getSettings();
+  }
+
+  getAppLockPinHash(): string | null {
+    const raw = this.getRaw(APP_LOCK_PIN_HASH_KEY);
+    if (!raw) return null;
+    try {
+      return (JSON.parse(raw) as string | null) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  setAppLockPinHash(hash: string | null): void {
+    this.setRaw(APP_LOCK_PIN_HASH_KEY, hash);
+  }
+
+  getAppLockCooldownState(): { failedAttempts: number; lockedUntilMs: number } {
+    const readNum = (key: string): number => {
+      const raw = this.getRaw(key);
+      if (!raw) return 0;
+      try {
+        const n = Number(JSON.parse(raw));
+        return Number.isFinite(n) && n > 0 ? n : 0;
+      } catch {
+        return 0;
+      }
+    };
+    return {
+      failedAttempts: readNum(APP_LOCK_FAILED_ATTEMPTS_KEY),
+      lockedUntilMs: readNum(APP_LOCK_LOCKED_UNTIL_KEY)
+    };
+  }
+
+  setAppLockCooldownState(failedAttempts: number, lockedUntilMs: number): void {
+    this.setRaw(APP_LOCK_FAILED_ATTEMPTS_KEY, Math.max(0, Math.floor(failedAttempts)));
+    this.setRaw(APP_LOCK_LOCKED_UNTIL_KEY, Math.max(0, Math.floor(lockedUntilMs)));
   }
 
   getAiApiKey(): string | null {

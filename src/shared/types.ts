@@ -387,10 +387,18 @@ export interface AppSettings {
   focusTimeStartHour?: number;
   focusTimeEndHour?: number;
   openBriefingOnStartup?: boolean;
+  appLockEnabled?: boolean;
+  appLockIdleMinutes?: number;
+  updateFeedUrl?: string;
 }
 
 export interface UpdateSettingsInput
-  extends Partial<Omit<AppSettings, 'googleClientSecretConfigured' | 'aiApiKeyConfigured'>> {
+  extends Partial<
+    Omit<
+      AppSettings,
+      'googleClientSecretConfigured' | 'aiApiKeyConfigured' | 'appLockEnabled'
+    >
+  > {
   googleClientSecret?: string;
   aiApiKey?: string;
 }
@@ -757,4 +765,38 @@ export interface DailyBriefingData {
   vipUnreadThreads: ThreadSummary[];
   dueFollowUps: FollowUp[];
   priorityTasks: TaskItem[];
+}
+
+// Milestone 4 (Meridian 2.0.0) Security, Backup & Release Types
+export interface AppLockVerifyResult {
+  ok: boolean;
+  remainingAttempts?: number;
+  lockedUntilMs?: number;
+  error?: string;
+}
+
+export interface BackupRestoreResult {
+  ok: boolean;
+  restoredCounts: {
+    settings: number;
+    labels: number;
+    contacts: number;
+    signatures: number;
+    templates: number;
+    rules: number;
+    tasks: number;
+    mirrorRules: number;
+    oooConfigs: number;
+    trustedSenders: number;
+  };
+}
+
+export interface AppUpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string | null;
+  releaseNotes: string | null;
+  checkedAt: string;
+  error?: string;
 }

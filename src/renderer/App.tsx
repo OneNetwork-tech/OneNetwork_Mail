@@ -19,6 +19,7 @@ import { CommandPalette } from './components/command-palette/CommandPalette';
 import { SendersDirectoryView } from './components/senders/SendersDirectoryView';
 import { AccountsView } from './components/accounts/AccountsView';
 import { SettingsView } from './components/settings/SettingsView';
+import { AppLockOverlay } from './components/security/AppLockOverlay';
 import { PopoutShell } from './components/popout/PopoutShell';
 
 export function App(): React.ReactElement {
@@ -44,9 +45,33 @@ function MainWorkspaceApp(): React.ReactElement {
   const cancelPendingUndoSend = useAppStore((s) => s.cancelPendingUndoSend);
   const toasts = useAppStore((s) => s.toasts);
   const dismissToast = useAppStore((s) => s.dismissToast);
+  const appLockEnabled = useAppStore((s) => Boolean(s.settings.appLockEnabled));
+  const appLockIdleMinutes = useAppStore((s) => s.settings.appLockIdleMinutes ?? 15);
+  const isAppLocked = useAppStore((s) => s.isAppLocked);
+  const lockApp = useAppStore((s) => s.lockApp);
   const reauthAccounts = accounts.filter((a) => a.lastError === 'REAUTH_REQUIRED');
 
   useKeyboardShortcuts();
+
+  // Auto-lock after idle timeout when App Lock PIN is enabled
+  useEffect(() => {
+    if (!appLockEnabled || isAppLocked) return;
+    const idleMs = Math.max(1, appLockIdleMinutes) * 60_000;
+    let timer = setTimeout(() => lockApp(), idleMs);
+    const reset = (): void => {
+      clearTimeout(timer);
+      timer = setTimeout(() => lockApp(), idleMs);
+    };
+    window.addEventListener('mousemove', reset);
+    window.addEventListener('keydown', reset);
+    window.addEventListener('pointerdown', reset);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('mousemove', reset);
+      window.removeEventListener('keydown', reset);
+      window.removeEventListener('pointerdown', reset);
+    };
+  }, [appLockEnabled, appLockIdleMinutes, isAppLocked, lockApp]);
 
   useEffect(() => {
     void bootstrap();
@@ -56,7 +81,10 @@ function MainWorkspaceApp(): React.ReactElement {
     const unsubs = [
       api.onSyncStatus((status) => {
         useAppStore.setState({ syncStatus: status });
-        if (status.state === 'reauth_required' || status.state === 'error' || status.state === 'idle') {
+        if (
+          !useAppStore.getState().isAppLocked &&
+          (status.state === 'reauth_required' || status.state === 'error' || status.state === 'idle')
+        ) {
           void api.listAccounts().then((fresh) => useAppStore.setState({ accounts: fresh }));
         }
       }),
@@ -64,15 +92,18 @@ function MainWorkspaceApp(): React.ReactElement {
         useAppStore.setState((s) => ({ conflicts: [...s.conflicts, conflict] }))
       ),
       api.onMailUpdated(() => {
+        if (useAppStore.getState().isAppLocked) return;
         void useAppStore.getState().refreshThreads();
         void useAppStore.getState().refreshM1Meta();
       }),
       api.onCalendarUpdated(() => {
+        if (useAppStore.getState().isAppLocked) return;
         void useAppStore.getState().refreshEvents();
         void useAppStore.getState().refreshTodayEvents();
         void useAppStore.getState().refreshM2Meta();
       }),
       api.onTrayAction((action) => {
+        if (useAppStore.getState().isAppLocked) return;
         if (action === 'compose') useAppStore.getState().openComposer();
         if (action === 'new_event') useAppStore.getState().openEventEditor();
         if (action === 'sync') void useAppStore.getState().triggerSync();
@@ -81,6 +112,20 @@ function MainWorkspaceApp(): React.ReactElement {
         ? [
             api.onUndoSendQueued((ev) => {
               useAppStore.getState().receiveUndoSendQueued(ev);
+            })
+          ]
+        : []),
+      ...(api.onWindowMaximized
+        ? [
+            api.onWindowMaximized((maximized) => {
+              useAppStore.getState().setWindowMaximized(maximized);
+            })
+          ]
+        : []),
+      ...(api.onAppLockChanged
+        ? [
+            api.onAppLockChanged((locked) => {
+              useAppStore.setState({ isAppLocked: locked });
             })
           ]
         : [])
@@ -160,6 +205,7 @@ function MainWorkspaceApp(): React.ReactElement {
       <EventEditorModal />
       <UnifiedSearchModal />
       <CommandPalette />
+      <AppLockOverlay />
 
       {pendingUndoSend && (
         <div className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-indigo-500/40 bg-slate-900 px-4 py-2.5 text-xs text-slate-100 shadow-2xl">

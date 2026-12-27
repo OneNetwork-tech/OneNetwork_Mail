@@ -17,6 +17,7 @@ export function useKeyboardShortcuts(): void {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       const store = useAppStore.getState();
+      if (store.isAppLocked) return;
       const ctrl = e.ctrlKey || e.metaKey;
 
       // Global chord shortcuts work everywhere

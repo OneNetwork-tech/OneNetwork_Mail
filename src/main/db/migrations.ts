@@ -10,7 +10,7 @@ export function sanitizeFtsQuery(raw: string): string {
 
   const tokens = cleaned
     .split(' ')
-    .map((t) => t.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, '').trim())
+    .map((t) => t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '').trim())
     .filter((t) => t.length > 0 && /[\p{L}\p{N}]/u.test(t));
 
   if (tokens.length === 0) return '';

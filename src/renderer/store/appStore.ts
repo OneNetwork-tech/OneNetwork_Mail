@@ -1,7 +1,9 @@
 import { create } from 'zustand';
 import type {
   Account,
+  AppLockVerifyResult,
   AppSettings,
+  AppUpdateCheckResult,
   BusyMirrorRule,
   BusyMirrorRuleInput,
   Calendar,
@@ -111,6 +113,10 @@ export interface AppStoreState {
   briefingLoading: boolean;
   oooConfigs: OutOfOfficeConfig[];
   searchInitialQuery: string;
+  isAppLocked: boolean;
+  isWindowMaximized: boolean;
+  appVersion: string;
+  lastUpdateCheck: AppUpdateCheckResult | null;
   settings: AppSettings;
 
   // Mail state
@@ -235,6 +241,12 @@ export interface AppStoreState {
   refreshOooConfigs: () => Promise<void>;
   saveOooConfig: (input: OutOfOfficeInput) => Promise<OutOfOfficeSaveResult | null>;
   openSearchWithQuery: (query: string) => void;
+  lockApp: () => void;
+  unlockApp: (pin: string) => Promise<AppLockVerifyResult>;
+  setAppLockPin: (pin: string, idleMinutes?: number) => Promise<void>;
+  disableAppLockPin: (currentPin: string) => Promise<void>;
+  checkForUpdates: () => Promise<AppUpdateCheckResult | null>;
+  setWindowMaximized: (maximized: boolean) => void;
 
   // Modals
   openComposer: (draft?: Partial<ComposerDraftState>) => void;
@@ -322,7 +334,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   focusTimeDailyMinutes: 120,
   focusTimeStartHour: 9,
   focusTimeEndHour: 12,
-  openBriefingOnStartup: false
+  openBriefingOnStartup: false,
+  appLockEnabled: false,
+  appLockIdleMinutes: 15,
+  updateFeedUrl: ''
 };
 
 const initialBaseState = {
@@ -348,6 +363,10 @@ const initialBaseState = {
   briefingLoading: false,
   oooConfigs: [] as OutOfOfficeConfig[],
   searchInitialQuery: '',
+  isAppLocked: false,
+  isWindowMaximized: false,
+  appVersion: '2.0.0',
+  lastUpdateCheck: null as AppUpdateCheckResult | null,
   settings: DEFAULT_SETTINGS,
   smartView: 'unified_inbox' as MailSmartView,
   selectedFolderId: null as string | null,
@@ -395,11 +414,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const api = window.meridian;
     if (!api) return;
 
+    const [settings, appVersion, isWindowMaximized, lockStatus] = await Promise.all([
+      api.getSettings(),
+      api.getAppVersion?.() ?? Promise.resolve('2.0.0'),
+      api.windowIsMaximized?.() ?? Promise.resolve(false),
+      api.getAppLockStatus?.() ?? Promise.resolve(null)
+    ]);
+
+    applyThemeClass(settings.theme);
+    const shouldLock = lockStatus
+      ? lockStatus.locked
+      : Boolean(settings.appLockEnabled) && !get().initialized;
+
+    if (shouldLock) {
+      set({
+        settings,
+        appVersion,
+        isWindowMaximized,
+        isAppLocked: true,
+        initialized: true
+      });
+      return;
+    }
+
     const [
       accounts,
       folders,
       calendars,
-      settings,
       senders,
       labels,
       signatures,
@@ -416,7 +457,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       api.listAccounts(),
       api.listFolders(),
       api.listCalendars(),
-      api.getSettings(),
       api.listSenders(),
       api.listLabels?.() ?? Promise.resolve([]),
       api.listSignatures?.() ?? Promise.resolve([]),
@@ -431,7 +471,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       api.listOooConfigs?.() ?? Promise.resolve([])
     ]);
 
-    applyThemeClass(settings.theme);
     set({
       accounts,
       folders,
@@ -449,6 +488,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       mirrorRules,
       briefing,
       oooConfigs,
+      appVersion,
+      isWindowMaximized,
+      isAppLocked: false,
       activeView: settings.openBriefingOnStartup ? 'briefing' : get().activeView,
       initialized: true
     });
@@ -1129,6 +1171,53 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   openSearchWithQuery: (query) => {
     set({ searchInitialQuery: query, searchOpen: true });
   },
+
+  lockApp: () => {
+    if (get().settings.appLockEnabled) {
+      set({ isAppLocked: true });
+      void window.meridian?.lockApp?.();
+    }
+  },
+
+  unlockApp: async (pin) => {
+    if (!window.meridian.verifyAppLockPin) {
+      set({ isAppLocked: false });
+      return { ok: true };
+    }
+    const res = await window.meridian.verifyAppLockPin(pin);
+    if (res.ok) {
+      set({ isAppLocked: false });
+      if (get().accounts.length === 0) {
+        await get().bootstrap();
+      }
+    }
+    return res;
+  },
+
+  setAppLockPin: async (pin, idleMinutes) => {
+    if (!window.meridian.setAppLockPin) return;
+    await window.meridian.setAppLockPin(pin, idleMinutes);
+    const settings = await window.meridian.getSettings();
+    set({ settings });
+    get().pushToast({ tone: 'success', title: 'App Lock PIN enabled' });
+  },
+
+  disableAppLockPin: async (currentPin) => {
+    if (!window.meridian.disableAppLockPin) return;
+    await window.meridian.disableAppLockPin(currentPin);
+    const settings = await window.meridian.getSettings();
+    set({ settings, isAppLocked: false });
+    get().pushToast({ tone: 'info', title: 'App Lock disabled' });
+  },
+
+  checkForUpdates: async () => {
+    if (!window.meridian.checkForUpdates) return null;
+    const res = await window.meridian.checkForUpdates();
+    set({ lastUpdateCheck: res });
+    return res;
+  },
+
+  setWindowMaximized: (isWindowMaximized) => set({ isWindowMaximized }),
 
   openComposer: (draft) => {
     const defaultAcc =

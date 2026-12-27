@@ -271,7 +271,10 @@ export const DEFAULT_TEST_SETTINGS: AppSettings = {
   focusTimeDailyMinutes: 120,
   focusTimeStartHour: 9,
   focusTimeEndHour: 12,
-  openBriefingOnStartup: false
+  openBriefingOnStartup: false,
+  appLockEnabled: false,
+  appLockIdleMinutes: 15,
+  updateFeedUrl: ''
 };
 
 export const SAMPLE_TASKS: TaskItem[] = [
@@ -458,6 +461,7 @@ export const SAMPLE_BRIEFING: DailyBriefingData = {
 export const SAMPLE_OOO_CONFIGS: OutOfOfficeConfig[] = [];
 
 export function installMockMeridian(overrides?: Partial<MeridianApi>): MeridianApi {
+  let mockAppLocked: boolean | null = null;
   const api: MeridianApi = {
     listAccounts: vi.fn(async () => SAMPLE_ACCOUNTS),
     saveAccount: vi.fn(async (input) => ({
@@ -765,6 +769,49 @@ export function installMockMeridian(overrides?: Partial<MeridianApi>): MeridianA
       syncedRemote: false,
       remoteNote: 'Desktop OOO auto-responder is active.'
     })),
+    setAppLockPin: vi.fn(async () => ({ enabled: true })),
+    disableAppLockPin: vi.fn(async () => ({ enabled: false })),
+    verifyAppLockPin: vi.fn(async (pin) => {
+      if (pin === '1234') {
+        mockAppLocked = false;
+        return { ok: true };
+      }
+      return { ok: false, remainingAttempts: 4, error: 'Incorrect PIN (4 attempt(s) remaining).' };
+    }),
+    lockApp: vi.fn(async () => {
+      mockAppLocked = true;
+      return { locked: true };
+    }),
+    getAppLockStatus: vi.fn(async () => {
+      const s = await api.getSettings();
+      const enabled = Boolean(s.appLockEnabled);
+      return { enabled, locked: enabled && (mockAppLocked ?? true) };
+    }),
+    exportEncryptedBackup: vi.fn(async () => ({ savedPath: 'C:\\Backups\\meridian.meridian-backup' })),
+    restoreEncryptedBackup: vi.fn(async () => ({
+      ok: true,
+      restoredCounts: {
+        settings: 5,
+        labels: 2,
+        contacts: 3,
+        signatures: 1,
+        templates: 2,
+        rules: 1,
+        tasks: 3,
+        mirrorRules: 1,
+        oooConfigs: 0,
+        trustedSenders: 1
+      }
+    })),
+    getAppVersion: vi.fn(async () => '2.0.0'),
+    checkForUpdates: vi.fn(async () => ({
+      currentVersion: '2.0.0',
+      latestVersion: '2.0.0',
+      updateAvailable: false,
+      releaseUrl: null,
+      releaseNotes: 'You are running the latest installed build.',
+      checkedAt: new Date().toISOString()
+    })),
     summarizeThread: vi.fn(async () => ({
       summary: 'Elena invited Alex to Q1 Roadmap Kickoff.',
       actionItems: ['RSVP for tomorrow at 2 PM'],
@@ -832,6 +879,8 @@ export function installMockMeridian(overrides?: Partial<MeridianApi>): MeridianA
     onCalendarUpdated: vi.fn(() => () => {}),
     onTrayAction: vi.fn(() => () => {}),
     onUndoSendQueued: vi.fn(() => () => {}),
+    onWindowMaximized: vi.fn(() => () => {}),
+    onAppLockChanged: vi.fn(() => () => {}),
     ...overrides
   };
 

@@ -20,6 +20,7 @@ import { TasksRepo } from './db/tasksRepo';
 import { OooRepo } from './db/oooRepo';
 import { SettingsRepo } from './db/settingsRepo';
 import { PopoutDraftStore } from './ipc/popoutStore';
+import { AppLockService } from './security/appLock';
 import { CredentialStore } from './security/credentialStore';
 import { seedDemoWorkspace } from './providers/demoProvider';
 import { ImapSmtpProvider } from './providers/imapSmtpProvider';
@@ -105,6 +106,12 @@ function createPopoutWindow(routeHash: string, title: string, width = 820, heigh
 
   popoutWindows.add(win);
   win.on('ready-to-show', () => win.show());
+  win.on('maximize', () => {
+    if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.WINDOW_MAXIMIZED, true);
+  });
+  win.on('unmaximize', () => {
+    if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.WINDOW_MAXIMIZED, false);
+  });
   win.on('closed', () => {
     popoutWindows.delete(win);
   });
@@ -146,6 +153,13 @@ function createMainWindow(): BrowserWindow {
 
   win.on('ready-to-show', () => {
     win.show();
+  });
+
+  win.on('maximize', () => {
+    if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.WINDOW_MAXIMIZED, true);
+  });
+  win.on('unmaximize', () => {
+    if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.WINDOW_MAXIMIZED, false);
   });
 
   win.on('close', (event) => {
@@ -194,6 +208,7 @@ if (!gotSingleInstanceLock) {
     const oooRepo = new OooRepo(db);
     const popoutDraftStore = new PopoutDraftStore();
     const settingsRepo = new SettingsRepo(db, credentialStore);
+    const appLockService = new AppLockService(settingsRepo);
 
     closeToTrayEnabled = settingsRepo.getSettings().closeToTray;
 
@@ -305,6 +320,7 @@ if (!gotSingleInstanceLock) {
     };
 
     registerIpcHandlers({
+      db,
       accountsRepo,
       messagesRepo,
       calendarsRepo,
@@ -320,6 +336,7 @@ if (!gotSingleInstanceLock) {
       oooRepo,
       popoutDraftStore,
       settingsRepo,
+      appLockService,
       credentialStore,
       syncManager,
       imapSmtpProvider,

@@ -3,8 +3,11 @@ import type {
   AccountInput,
   AiDraftResult,
   AiSummaryResult,
+  AppLockVerifyResult,
   AppSettings,
+  AppUpdateCheckResult,
   Attachment,
+  BackupRestoreResult,
   BusyMirrorRule,
   BusyMirrorRuleInput,
   Calendar,
@@ -142,6 +145,16 @@ export const IPC_CHANNELS = Object.freeze({
   OOO_LIST: 'ooo:list',
   OOO_SAVE: 'ooo:save',
 
+  SECURITY_SET_PIN: 'security:setPin',
+  SECURITY_DISABLE_PIN: 'security:disablePin',
+  SECURITY_VERIFY_PIN: 'security:verifyPin',
+  SECURITY_LOCK: 'security:lock',
+  SECURITY_STATUS: 'security:status',
+  BACKUP_EXPORT: 'backup:export',
+  BACKUP_RESTORE: 'backup:restore',
+  APP_GET_VERSION: 'app:getVersion',
+  APP_CHECK_UPDATES: 'app:checkUpdates',
+
   AI_SUMMARIZE_THREAD: 'ai:summarizeThread',
   AI_DRAFT_REPLY: 'ai:draftReply',
   AI_MEETING_BRIEF: 'ai:meetingBrief',
@@ -172,7 +185,9 @@ export const IPC_EVENTS = Object.freeze({
   MAIL_UPDATED: 'mail:updated',
   CALENDAR_UPDATED: 'calendar:updated',
   TRAY_ACTION: 'tray:action',
-  UNDO_SEND_QUEUED: 'mail:undoSendQueued'
+  UNDO_SEND_QUEUED: 'mail:undoSendQueued',
+  WINDOW_MAXIMIZED: 'window:maximized',
+  APP_LOCK_CHANGED: 'security:lockChanged'
 });
 
 export type TrayAction = 'compose' | 'new_event' | 'sync';
@@ -290,6 +305,16 @@ export interface MeridianApi {
   listOooConfigs?(): Promise<OutOfOfficeConfig[]>;
   saveOooConfig?(input: OutOfOfficeInput): Promise<OutOfOfficeSaveResult>;
 
+  setAppLockPin?(pin: string, idleMinutes?: number, currentPin?: string): Promise<{ enabled: boolean }>;
+  disableAppLockPin?(currentPin: string): Promise<{ enabled: boolean }>;
+  verifyAppLockPin?(pin: string): Promise<AppLockVerifyResult>;
+  lockApp?(): Promise<{ locked: boolean }>;
+  getAppLockStatus?(): Promise<{ enabled: boolean; locked: boolean }>;
+  exportEncryptedBackup?(password: string): Promise<{ savedPath?: string; cancelled?: boolean }>;
+  restoreEncryptedBackup?(password: string): Promise<BackupRestoreResult & { cancelled?: boolean }>;
+  getAppVersion?(): Promise<string>;
+  checkForUpdates?(): Promise<AppUpdateCheckResult>;
+
   summarizeThread?(threadId: string): Promise<AiSummaryResult>;
   draftReply?(threadId: string, tone?: 'concise' | 'friendly' | 'formal'): Promise<AiDraftResult>;
   generateMeetingBrief?(eventTitle: string, attendeeEmails: string[]): Promise<MeetingBriefResult>;
@@ -319,4 +344,6 @@ export interface MeridianApi {
   onCalendarUpdated(cb: () => void): () => void;
   onTrayAction(cb: (action: TrayAction) => void): () => void;
   onUndoSendQueued?(cb: (event: UndoSendQueuedEvent) => void): () => void;
+  onWindowMaximized?(cb: (isMaximized: boolean) => void): () => void;
+  onAppLockChanged?(cb: (locked: boolean) => void): () => void;
 }
