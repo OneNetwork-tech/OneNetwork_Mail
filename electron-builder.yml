@@ -1,5 +1,5 @@
-appId: com.meridian.desktop
-productName: Meridian
+appId: com.onenetwork.mail
+productName: OneNetwork Mail
 directories:
   output: release
   buildResources: build
@@ -7,6 +7,7 @@ files:
   - out/**/*
   - build/icon.ico
   - build/icon.png
+  - build/icon.icns
   - package.json
 win:
   icon: build/icon.ico
@@ -21,4 +22,36 @@ win:
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
-  shortcutName: Meridian
+  shortcutName: OneNetwork Mail
+linux:
+  icon: build/icon.png
+  executableName: onenetwork-mail
+  category: Network;Email;Calendar
+  desktop:
+    entry:
+      Name: OneNetwork Mail
+      Comment: Unified Multi-Account Email & Calendar Desktop App
+      Categories: Network;Email;Calendar;
+      StartupWMClass: onenetwork-mail
+  target:
+    - target: deb
+      arch:
+        - x64
+    - target: AppImage
+      arch:
+        - x64
+mac:
+  icon: build/icon.icns
+  category: public.app-category.productivity
+  identity: null
+  target:
+    - target: zip
+      arch:
+        - arm64
+        - x64
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+dmg:
+  title: OneNetwork Mail ${version}

@@ -1,155 +1,232 @@
-import { mkdirSync, writeFileSync } from 'fs';
 import { deflateSync } from 'zlib';
+import { mkdirSync, writeFileSync } from 'fs';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const buildDir = join(__dirname, '..', 'build');
+
+// CRC32 table for valid PNG chunks
+const crcTable = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+  let c = i;
+  for (let k = 0; k < 8; k++) {
+    c = (c & 1) ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  }
+  crcTable[i] = c >>> 0;
+}
 
 function crc32(buf) {
   let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i += 1) {
-    c ^= buf[i];
-    for (let k = 0; k < 8; k += 1) {
-      c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
-    }
+  for (let i = 0; i < buf.length; i++) {
+    c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
   }
   return (c ^ 0xffffffff) >>> 0;
 }
 
 function pngChunk(type, data) {
+  const typeBuf = Buffer.from(type, 'ascii');
   const len = Buffer.alloc(4);
   len.writeUInt32BE(data.length, 0);
-  const typeBuf = Buffer.from(type, 'ascii');
   const crcBuf = Buffer.alloc(4);
   crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
   return Buffer.concat([len, typeBuf, data, crcBuf]);
 }
 
-function encodePng(width, height, rgba) {
-  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+function encodePng(size, renderPixel) {
+  const stride = size * 4 + 1;
+  const raw = Buffer.alloc(stride * size);
+  for (let y = 0; y < size; y++) {
+    raw[y * stride] = 0; // filter None
+    for (let x = 0; x < size; x++) {
+      const [r, g, b, a] = renderPixel(x, y, size);
+      const off = y * stride + 1 + x * 4;
+      raw[off] = r;
+      raw[off + 1] = g;
+      raw[off + 2] = b;
+      raw[off + 3] = a;
+    }
+  }
   const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
+  ihdr[8] = 8; // 8-bit depth
   ihdr[9] = 6; // RGBA
   ihdr[10] = 0;
   ihdr[11] = 0;
   ihdr[12] = 0;
 
-  const stride = width * 4 + 1;
-  const raw = Buffer.alloc(stride * height);
-  for (let y = 0; y < height; y += 1) {
-    raw[y * stride] = 0;
-    rgba.copy(raw, y * stride + 1, y * width * 4, (y + 1) * width * 4);
-  }
-  const idat = deflateSync(raw, { level: 9 });
   return Buffer.concat([
-    signature,
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', idat),
+    pngChunk('IDAT', deflateSync(raw, { level: 9 })),
     pngChunk('IEND', Buffer.alloc(0))
   ]);
 }
 
-function renderMeridianRgba(size) {
-  const buf = Buffer.alloc(size * size * 4);
-  const radius = size * 0.22;
-
-  const distToSegment = (px, py, x1, y1, x2, y2) => {
-    const dx = x2 - x1;
-    const dy = y2 - y1;
-    const lenSq = dx * dx + dy * dy || 1;
-    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
-    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
-  };
-
-  for (let y = 0; y < size; y += 1) {
-    for (let x = 0; x < size; x += 1) {
-      const idx = (y * size + x) * 4;
-      // Rounded square mask
-      const cx = Math.max(radius, Math.min(size - radius, x));
-      const cy = Math.max(radius, Math.min(size - radius, y));
-      const cornerDist = Math.hypot(x - cx, y - cy);
-      if (cornerDist > radius) {
-        buf[idx + 3] = 0;
-        continue;
-      }
-
-      // Indigo -> Violet diagonal gradient background
-      const grad = (x + y) / (2 * size);
-      let r = Math.round(79 + (99 - 79) * grad);
-      let g = Math.round(70 + (102 - 70) * grad);
-      let b = Math.round(229 + (241 - 229) * grad);
-
-      // Subtle emerald calendar accent dot in top-right corner
-      const dotDist = Math.hypot(x - size * 0.78, y - size * 0.22);
-      if (dotDist < size * 0.08) {
-        r = 16;
-        g = 185;
-        b = 129;
-      }
-
-      // Crisp geometric white "M" / envelope monogram
-      const stroke = size * 0.065;
-      const leftX = size * 0.24;
-      const rightX = size * 0.76;
-      const topY = size * 0.30;
-      const botY = size * 0.72;
-      const midX = size * 0.50;
-      const midY = size * 0.56;
-
-      const d1 = distToSegment(x, y, leftX, botY, leftX, topY);
-      const d2 = distToSegment(x, y, leftX, topY, midX, midY);
-      const d3 = distToSegment(x, y, midX, midY, rightX, topY);
-      const d4 = distToSegment(x, y, rightX, topY, rightX, botY);
-      if (Math.min(d1, d2, d3, d4) <= stroke) {
-        r = 255;
-        g = 255;
-        b = 255;
-      }
-
-      buf[idx] = r;
-      buf[idx + 1] = g;
-      buf[idx + 2] = b;
-      buf[idx + 3] = 255;
-    }
-  }
-  return buf;
+function distToSegment(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  const t = lenSq === 0 ? 0 : Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
-function encodeIcoFromPngs(entries) {
-  const header = Buffer.alloc(6);
-  header.writeUInt16LE(0, 0); // reserved
-  header.writeUInt16LE(1, 2); // type = ICO
-  header.writeUInt16LE(entries.length, 4);
+function blend(bg, fg, alpha) {
+  const a = Math.max(0, Math.min(1, alpha));
+  return [
+    Math.round(bg[0] * (1 - a) + fg[0] * a),
+    Math.round(bg[1] * (1 - a) + fg[1] * a),
+    Math.round(bg[2] * (1 - a) + fg[2] * a),
+    255
+  ];
+}
 
-  const dirEntries = [];
-  let offset = 6 + entries.length * 16;
-  for (const { size, png } of entries) {
-    const dir = Buffer.alloc(16);
-    dir[0] = size >= 256 ? 0 : size;
-    dir[1] = size >= 256 ? 0 : size;
-    dir[2] = 0;
-    dir[3] = 0;
-    dir.writeUInt16LE(1, 4); // planes
-    dir.writeUInt16LE(32, 6); // bpp
-    dir.writeUInt32LE(png.length, 8);
-    dir.writeUInt32LE(offset, 12);
-    dirEntries.push(dir);
+// OneNetwork Mail icon: rounded indigo-to-sky badge with white envelope + network orbital ring
+function renderOneNetworkPixel(x, y, size) {
+  const nx = (x + 0.5) / size; // 0..1
+  const ny = (y + 0.5) / size; // 0..1
+
+  // Rounded square mask (radius 0.22)
+  const r = 0.22;
+  const pad = 0.04;
+  const qx = Math.max(0, Math.abs(nx - 0.5) - (0.5 - pad - r));
+  const qy = Math.max(0, Math.abs(ny - 0.5) - (0.5 - pad - r));
+  const cornerDist = Math.hypot(qx, qy) - r;
+  const aa = 1.5 / size;
+  if (cornerDist > aa) return [0, 0, 0, 0];
+  const maskAlpha = Math.max(0, Math.min(1, (aa - cornerDist) / (2 * aa)));
+
+  // Diagonal indigo -> cobalt -> cyan gradient
+  const t = Math.max(0, Math.min(1, nx * 0.65 + ny * 0.35));
+  let rgb = [
+    Math.round(49 + t * (14 - 49)),   // 49 -> 14 (#312e81 -> #0ea5e9)
+    Math.round(46 + t * (165 - 46)),
+    Math.round(129 + t * (233 - 129)),
+    255
+  ];
+
+  // Subtle top highlight glow
+  const glowDist = Math.hypot(nx - 0.32, ny - 0.24);
+  if (glowDist < 0.45) {
+    rgb = blend(rgb, [129, 140, 248], (1 - glowDist / 0.45) * 0.22);
+  }
+
+  // Subtle outer orbital ring (OneNetwork node ring)
+  const ringDist = Math.abs(Math.hypot(nx - 0.5, ny - 0.5) - 0.34);
+  const ringHalf = 0.014;
+  if (ringDist < ringHalf + aa) {
+    const a = Math.max(0, Math.min(1, (ringHalf + aa - ringDist) / (2 * aa)));
+    rgb = blend(rgb, [186, 230, 253], a * 0.32);
+  }
+
+  // Crisp white envelope glyph centered inside
+  const left = 0.24;
+  const right = 0.76;
+  const top = 0.33;
+  const bottom = 0.67;
+  const stroke = 0.036;
+
+  const dRect = Math.min(
+    distToSegment(nx, ny, left, top, right, top),
+    distToSegment(nx, ny, right, top, right, bottom),
+    distToSegment(nx, ny, right, bottom, left, bottom),
+    distToSegment(nx, ny, left, bottom, left, top)
+  );
+  const dFlap = Math.min(
+    distToSegment(nx, ny, left + 0.01, top + 0.015, 0.5, 0.53),
+    distToSegment(nx, ny, right - 0.01, top + 0.015, 0.5, 0.53)
+  );
+  const dGlyph = Math.min(dRect, dFlap);
+
+  if (dGlyph < stroke + aa) {
+    const a = Math.max(0, Math.min(1, (stroke + aa - dGlyph) / (2 * aa)));
+    rgb = blend(rgb, [255, 255, 255], a);
+  }
+
+  // Network accent dot at top-right of orbital ring
+  const dotDist = Math.hypot(nx - 0.74, ny - 0.24);
+  if (dotDist < 0.048 + aa) {
+    const a = Math.max(0, Math.min(1, (0.048 + aa - dotDist) / (2 * aa)));
+    rgb = blend(rgb, [56, 189, 248], a);
+  }
+  if (dotDist < 0.025 + aa) {
+    const a = Math.max(0, Math.min(1, (0.025 + aa - dotDist) / (2 * aa)));
+    rgb = blend(rgb, [255, 255, 255], a);
+  }
+
+  return [rgb[0], rgb[1], rgb[2], Math.round(maskAlpha * 255)];
+}
+
+function buildIco(pngBySize) {
+  const sizes = Object.keys(pngBySize)
+    .map(Number)
+    .sort((a, b) => a - b);
+  const header = Buffer.alloc(6);
+  header.writeUInt16LE(0, 0);
+  header.writeUInt16LE(1, 2); // ICO
+  header.writeUInt16LE(sizes.length, 4);
+
+  let offset = 6 + sizes.length * 16;
+  const entries = [];
+  const bodies = [];
+  for (const size of sizes) {
+    const png = pngBySize[size];
+    const entry = Buffer.alloc(16);
+    entry[0] = size >= 256 ? 0 : size;
+    entry[1] = size >= 256 ? 0 : size;
+    entry[2] = 0;
+    entry[3] = 0;
+    entry.writeUInt16LE(1, 4);
+    entry.writeUInt16LE(32, 6);
+    entry.writeUInt32LE(png.length, 8);
+    entry.writeUInt32LE(offset, 12);
+    entries.push(entry);
+    bodies.push(png);
     offset += png.length;
   }
-
-  return Buffer.concat([header, ...dirEntries, ...entries.map((e) => e.png)]);
+  return Buffer.concat([header, ...entries, ...bodies]);
 }
 
-mkdirSync('build', { recursive: true });
-const png256 = encodePng(256, 256, renderMeridianRgba(256));
-const png64 = encodePng(64, 64, renderMeridianRgba(64));
-const png32 = encodePng(32, 32, renderMeridianRgba(32));
+function buildIcns(pngBySize) {
+  const chunkSpec = [
+    ['ic07', 128],
+    ['ic08', 256],
+    ['ic09', 512]
+  ];
+  const chunks = [];
+  for (const [osType, size] of chunkSpec) {
+    const png = pngBySize[size];
+    if (!png) continue;
+    const hdr = Buffer.alloc(8);
+    hdr.write(osType, 0, 4, 'ascii');
+    hdr.writeUInt32BE(8 + png.length, 4);
+    chunks.push(hdr, png);
+  }
+  const body = Buffer.concat(chunks);
+  const top = Buffer.alloc(8);
+  top.write('icns', 0, 4, 'ascii');
+  top.writeUInt32BE(8 + body.length, 4);
+  return Buffer.concat([top, body]);
+}
 
-writeFileSync('build/icon.png', png256);
+mkdirSync(buildDir, { recursive: true });
+
+const png16 = encodePng(16, renderOneNetworkPixel);
+const png32 = encodePng(32, renderOneNetworkPixel);
+const png64 = encodePng(64, renderOneNetworkPixel);
+const png128 = encodePng(128, renderOneNetworkPixel);
+const png256 = encodePng(256, renderOneNetworkPixel);
+const png512 = encodePng(512, renderOneNetworkPixel);
+
+writeFileSync(join(buildDir, 'icon.png'), png512);
 writeFileSync(
-  'build/icon.ico',
-  encodeIcoFromPngs([
-    { size: 256, png: png256 },
-    { size: 64, png: png64 },
-    { size: 32, png: png32 }
-  ])
+  join(buildDir, 'icon.ico'),
+  buildIco({ 16: png16, 32: png32, 64: png64, 256: png256 })
 );
-console.log('Generated build/icon.png and build/icon.ico');
+writeFileSync(
+  join(buildDir, 'icon.icns'),
+  buildIcns({ 128: png128, 256: png256, 512: png512 })
+);
+
+console.log('Generated OneNetwork Mail icons: build/icon.png (512x512), build/icon.ico (16/32/64/256), build/icon.icns (128/256/512)');
