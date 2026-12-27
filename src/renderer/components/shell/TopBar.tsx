@@ -48,7 +48,7 @@ export function TopBar(): React.ReactElement {
   return (
     <header
       className={`meridian-drag flex h-12 shrink-0 items-center justify-between border-b pr-1.5 select-none ${
-        isMac ? 'pl-20' : 'pl-3'
+        isMac ? 'pl-4' : 'pl-3'
       }`}
       style={{ backgroundColor: 'var(--bg-sidebar)' }}
     >

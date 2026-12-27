@@ -141,6 +141,33 @@ describe('OneNetwork Mail 2.0.0 Cross-Platform & Rebrand', () => {
     expect(builderYml).toContain('target: AppImage');
     expect(builderYml).toContain('target: zip');
     expect(builderYml).toContain('target: dmg');
+    // electron-builder 25 requires flat linux.desktop keys (no nested entry:)
+    expect(builderYml).not.toMatch(/desktop:\s*\r?\n\s+entry:/);
+    expect(builderYml).toContain('StartupWMClass: onenetwork-mail');
     expect(existsSync(join(root, '.github', 'workflows', 'release.yml'))).toBe(true);
+  });
+
+  it('migrates legacy DB + WAL atomically and never leaves a corrupt target DB on copy failure (Review #3)', () => {
+    const legacyDir = join(tempRoot, 'meridian-desktop');
+    const newDir = join(tempRoot, 'onenetwork-mail-wal');
+    mkdirSync(legacyDir, { recursive: true });
+    writeFileSync(join(legacyDir, 'meridian.sqlite'), 'MAIN_DB', 'utf8');
+    writeFileSync(join(legacyDir, 'meridian.sqlite-wal'), 'WAL_BYTES', 'utf8');
+
+    const res = resolveDatabasePathWithMigration(newDir);
+    expect(res.migratedFrom).toBe(join(legacyDir, 'meridian.sqlite'));
+    expect(readFileSync(join(newDir, 'onenetwork-mail.sqlite'), 'utf8')).toBe('MAIN_DB');
+    expect(readFileSync(join(newDir, 'onenetwork-mail.sqlite-wal'), 'utf8')).toBe('WAL_BYTES');
+    expect(existsSync(join(newDir, 'onenetwork-mail.sqlite.migrating.tmp'))).toBe(false);
+
+    // If -wal is an unreadable directory, migration fails loudly and leaves NO partial target DB
+    const brokenRoot = join(tempRoot, 'broken-root');
+    const brokenLegacy = join(brokenRoot, 'meridian-desktop');
+    const brokenNew = join(brokenRoot, 'onenetwork-mail');
+    mkdirSync(join(brokenLegacy, 'meridian.sqlite-wal'), { recursive: true });
+    writeFileSync(join(brokenLegacy, 'meridian.sqlite'), 'MAIN_DB', 'utf8');
+
+    expect(() => resolveDatabasePathWithMigration(brokenNew)).toThrow();
+    expect(existsSync(join(brokenNew, 'onenetwork-mail.sqlite'))).toBe(false);
   });
 });

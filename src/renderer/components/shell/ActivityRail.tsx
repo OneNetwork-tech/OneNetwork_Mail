@@ -40,11 +40,14 @@ export function ActivityRail(): React.ReactElement {
   const accounts = useAppStore((s) => s.accounts);
 
   const hasReauth = accounts.some((a) => a.lastError === 'REAUTH_REQUIRED');
+  const isMac = typeof window !== 'undefined' && window.meridian?.platform === 'darwin';
 
   return (
     <aside
       aria-label="Primary Navigation"
-      className="flex h-full w-14 shrink-0 flex-col items-center justify-between border-r py-3"
+      className={`flex h-full w-14 shrink-0 flex-col items-center justify-between border-r ${
+        isMac ? 'pt-12 pb-3' : 'py-3'
+      }`}
       style={{ backgroundColor: 'var(--bg-rail)' }}
     >
       <div className="flex flex-col items-center gap-2">

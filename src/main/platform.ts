@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { homedir } from 'os';
 import { dirname, join } from 'path';
 import type { BrowserWindowConstructorOptions } from 'electron';
@@ -9,9 +9,9 @@ export interface DbMigrationResult {
 }
 
 /**
- * Resolves the primary OneNetwork Mail SQLite database path and migrates
- * any legacy Meridian desktop database on first launch without deleting or
- * overwriting existing data.
+ * Resolves the primary OneNetwork Mail SQLite database path and atomically
+ * migrates any legacy Meridian desktop database (+ WAL sidecar) on first
+ * launch without deleting or overwriting existing data.
  */
 export function resolveDatabasePathWithMigration(
   userDataDir: string,
@@ -30,18 +30,27 @@ export function resolveDatabasePathWithMigration(
 
   for (const legacyPath of candidates) {
     if (!existsSync(legacyPath)) continue;
-    copyFileSync(legacyPath, dbPath);
-    for (const suffix of ['-wal', '-shm']) {
-      const sidecar = `${legacyPath}${suffix}`;
-      if (existsSync(sidecar)) {
-        try {
-          copyFileSync(sidecar, `${dbPath}${suffix}`);
-        } catch {
-          // Best-effort sidecar copy
-        }
+    const tmpDb = `${dbPath}.migrating.tmp`;
+    const legacyWal = `${legacyPath}-wal`;
+    const hasWal = existsSync(legacyWal);
+    const tmpWal = `${dbPath}-wal.migrating.tmp`;
+
+    try {
+      copyFileSync(legacyPath, tmpDb);
+      if (hasWal) {
+        copyFileSync(legacyWal, tmpWal);
+        renameSync(tmpWal, `${dbPath}-wal`);
       }
+      renameSync(tmpDb, dbPath);
+      return { dbPath, migratedFrom: legacyPath };
+    } catch (err) {
+      rmSync(tmpDb, { force: true });
+      rmSync(tmpWal, { force: true });
+      if (hasWal && !existsSync(dbPath)) {
+        rmSync(`${dbPath}-wal`, { force: true });
+      }
+      throw err;
     }
-    return { dbPath, migratedFrom: legacyPath };
   }
 
   return { dbPath, migratedFrom: null };

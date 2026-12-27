@@ -6,6 +6,7 @@ import { installMockMeridian } from './mockMeridian';
 import { useAppStore } from '../../src/renderer/store/appStore';
 import { AppLockOverlay } from '../../src/renderer/components/security/AppLockOverlay';
 import { TopBar } from '../../src/renderer/components/shell/TopBar';
+import { ActivityRail } from '../../src/renderer/components/shell/ActivityRail';
 import { SettingsView } from '../../src/renderer/components/settings/SettingsView';
 import { PopoutShell } from '../../src/renderer/components/popout/PopoutShell';
 import { useKeyboardShortcuts } from '../../src/renderer/hooks/useKeyboardShortcuts';
@@ -148,15 +149,21 @@ describe('Meridian 2.0 M4 Task 3: AppLockOverlay, TopBar Maximize/Lock & Securit
     expect(api.listAccounts).toHaveBeenCalled();
   });
 
-  it('hides Windows frameless controls and uses ⌘K shortcut label on macOS (darwin)', async () => {
+  it('hides Windows frameless controls, uses ⌘K, and clears macOS traffic lights in ActivityRail (Review #2)', async () => {
     installMockMeridian({ platform: 'darwin' });
     await useAppStore.getState().bootstrap();
 
-    render(<TopBar />);
+    render(
+      <>
+        <ActivityRail />
+        <TopBar />
+      </>
+    );
     expect(screen.getByText('OneNetwork Mail')).toBeInTheDocument();
     expect(screen.getByText('⌘K')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /minimize window/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /maximize window/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /close window/i })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Primary Navigation').className).toContain('pt-12');
   });
 });

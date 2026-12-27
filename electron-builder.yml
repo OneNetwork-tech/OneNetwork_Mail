@@ -28,11 +28,8 @@ linux:
   executableName: onenetwork-mail
   category: Network;Email;Calendar
   desktop:
-    entry:
-      Name: OneNetwork Mail
-      Comment: Unified Multi-Account Email & Calendar Desktop App
-      Categories: Network;Email;Calendar;
-      StartupWMClass: onenetwork-mail
+    Name: OneNetwork Mail
+    StartupWMClass: onenetwork-mail
   target:
     - target: deb
       arch:
