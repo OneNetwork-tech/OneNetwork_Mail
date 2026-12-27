@@ -20,6 +20,7 @@ import { TasksRepo } from './db/tasksRepo';
 import { OooRepo } from './db/oooRepo';
 import { SettingsRepo } from './db/settingsRepo';
 import { PopoutDraftStore } from './ipc/popoutStore';
+import { AppLockService } from './security/appLock';
 import { CredentialStore } from './security/credentialStore';
 import { seedDemoWorkspace } from './providers/demoProvider';
 import { ImapSmtpProvider } from './providers/imapSmtpProvider';
@@ -148,6 +149,13 @@ function createMainWindow(): BrowserWindow {
     win.show();
   });
 
+  win.on('maximize', () => {
+    if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.WINDOW_MAXIMIZED, true);
+  });
+  win.on('unmaximize', () => {
+    if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.WINDOW_MAXIMIZED, false);
+  });
+
   win.on('close', (event) => {
     if (!isQuitting && closeToTrayEnabled) {
       event.preventDefault();
@@ -194,6 +202,7 @@ if (!gotSingleInstanceLock) {
     const oooRepo = new OooRepo(db);
     const popoutDraftStore = new PopoutDraftStore();
     const settingsRepo = new SettingsRepo(db, credentialStore);
+    const appLockService = new AppLockService(settingsRepo);
 
     closeToTrayEnabled = settingsRepo.getSettings().closeToTray;
 
@@ -305,6 +314,7 @@ if (!gotSingleInstanceLock) {
     };
 
     registerIpcHandlers({
+      db,
       accountsRepo,
       messagesRepo,
       calendarsRepo,
@@ -320,6 +330,7 @@ if (!gotSingleInstanceLock) {
       oooRepo,
       popoutDraftStore,
       settingsRepo,
+      appLockService,
       credentialStore,
       syncManager,
       imapSmtpProvider,

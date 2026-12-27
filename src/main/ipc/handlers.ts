@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { basename, join } from 'path';
+import type { DatabaseSync } from 'node:sqlite';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { IPC_CHANNELS, type MessageFlagPatch } from '../../shared/ipc';
 import type {
@@ -14,6 +15,7 @@ import type {
   FollowUpStatus,
   LabelInput,
   MailRuleInput,
+  Message,
   OutOfOfficeInput,
   OutOfOfficeSaveResult,
   PopoutRequest,
@@ -58,16 +60,20 @@ import { exportEventsToIcs, parseIcsEvents } from '../domain/icsService';
 import { expandEventsInRange } from '../domain/recurrence';
 import { resolveInlineCidImages, sanitizeEmailHtml, type InlineCidAsset } from '../domain/sanitizer';
 import { executeOneClickUnsubscribe } from '../domain/unsubscribe';
+import { checkForAppUpdates } from '../domain/updateChecker';
 import { removeDemoAccounts, resetDemoWorkspace } from '../providers/demoProvider';
 import type { CalDavProvider } from '../providers/calDavProvider';
 import type { GoogleProvider } from '../providers/googleProvider';
 import type { ImapSmtpProvider } from '../providers/imapSmtpProvider';
 import type { MicrosoftProvider } from '../providers/microsoftProvider';
 import type { ProviderAdapter, ProviderContext } from '../providers/types';
+import type { AppLockService } from '../security/appLock';
+import { createEncryptedBackup, restoreEncryptedBackup } from '../security/backupService';
 import type { CredentialStore } from '../security/credentialStore';
 import type { SyncManager } from '../sync/syncManager';
 
 export interface IpcDependencies {
+  db: DatabaseSync;
   accountsRepo: AccountsRepo;
   messagesRepo: MessagesRepo;
   calendarsRepo: CalendarsRepo;
@@ -83,6 +89,7 @@ export interface IpcDependencies {
   oooRepo: OooRepo;
   popoutDraftStore: PopoutDraftStore;
   settingsRepo: SettingsRepo;
+  appLockService: AppLockService;
   credentialStore: CredentialStore;
   syncManager: SyncManager;
   imapSmtpProvider: ImapSmtpProvider;
@@ -572,6 +579,71 @@ export function removeDemoWithMirrorCleanup(
   return { hasRemoteMutations };
 }
 
+const MAX_INLINE_CID_BYTES = 5 * 1024 * 1024;
+
+export async function autoCacheInlineCidAttachments(
+  deps: Pick<
+    IpcDependencies,
+    | 'accountsRepo'
+    | 'messagesRepo'
+    | 'calendarsRepo'
+    | 'settingsRepo'
+    | 'credentialStore'
+    | 'resolveAdapter'
+  >,
+  msg: Message,
+  cacheDir: string
+): Promise<InlineCidAsset[]> {
+  const attachments = deps.messagesRepo.listAttachments(msg.id);
+  const inlineAssets: InlineCidAsset[] = [];
+  const acc = deps.accountsRepo.getAccount(msg.accountId);
+  const adapter = acc && acc.providerType !== 'demo' ? deps.resolveAdapter(acc) : null;
+
+  for (const att of attachments) {
+    if (!att.contentId) continue;
+
+    if (att.isDownloaded && att.localPath && existsSync(att.localPath)) {
+      try {
+        inlineAssets.push({
+          contentId: att.contentId,
+          mimeType: att.mimeType,
+          dataBase64: readFileSync(att.localPath).toString('base64')
+        });
+      } catch {
+        // Ignore unreadable cached asset
+      }
+      continue;
+    }
+
+    const isSmallImage =
+      att.mimeType.toLowerCase().startsWith('image/') &&
+      (att.sizeBytes || 0) <= MAX_INLINE_CID_BYTES;
+    if (!isSmallImage || !acc || !adapter?.downloadAttachment) continue;
+
+    try {
+      const ctx = buildProviderContext(deps, acc);
+      const binaryData = await adapter.downloadAttachment(ctx, msg, att);
+      if (!binaryData || binaryData.length === 0 || binaryData.length > MAX_INLINE_CID_BYTES) {
+        continue;
+      }
+      mkdirSync(cacheDir, { recursive: true });
+      const safeName = basename(att.filename).replace(/[^a-zA-Z0-9._-]/g, '_') || 'inline.img';
+      const targetPath = join(cacheDir, `${att.id}-${safeName}`);
+      writeFileSync(targetPath, binaryData);
+      deps.messagesRepo.markAttachmentDownloaded(att.id, targetPath);
+      inlineAssets.push({
+        contentId: att.contentId,
+        mimeType: att.mimeType,
+        dataBase64: binaryData.toString('base64')
+      });
+    } catch {
+      // Never block reading a thread if an inline image fails to fetch
+    }
+  }
+
+  return inlineAssets;
+}
+
 export async function saveOooConfigWithRemoteSync(
   deps: Pick<
     IpcDependencies,
@@ -820,42 +892,31 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
 
   ipcMain.handle(
     IPC_CHANNELS.MAIL_GET_THREAD,
-    (_e, threadId: string, options?: { allowRemoteImages?: boolean }): SanitizedMessage[] => {
+    async (_e, threadId: string, options?: { allowRemoteImages?: boolean }): Promise<SanitizedMessage[]> => {
       const settings = deps.settingsRepo.getSettings();
       const msgs = deps.messagesRepo.getThreadMessages(threadId);
-      return msgs.map((m) => {
+      const cacheDir = join(app.getPath('userData'), 'attachments');
+      const results: SanitizedMessage[] = [];
+
+      for (const m of msgs) {
         const senderTrusted = deps.messagesRepo.isSenderTrusted(m.fromEmail);
         const allowRemote =
           Boolean(options?.allowRemoteImages) ||
           senderTrusted ||
           !settings.blockRemoteImagesByDefault;
-        const attachments = deps.messagesRepo.listAttachments(m.id);
         const sanitized = sanitizeEmailHtml(m.bodyHtml, { allowRemoteImages: allowRemote });
+        const inlineAssets = await autoCacheInlineCidAttachments(deps, m, cacheDir);
+        const attachments = deps.messagesRepo.listAttachments(m.id);
 
-        // Resolve cached inline cid: images to safe base64 data URIs
-        const inlineAssets: InlineCidAsset[] = [];
-        for (const att of attachments) {
-          if (att.contentId && att.isDownloaded && att.localPath && existsSync(att.localPath)) {
-            try {
-              inlineAssets.push({
-                contentId: att.contentId,
-                mimeType: att.mimeType,
-                dataBase64: readFileSync(att.localPath).toString('base64')
-              });
-            } catch {
-              // Ignore unreadable cached asset
-            }
-          }
-        }
-
-        return {
+        results.push({
           ...m,
           sanitizedHtml: resolveInlineCidImages(sanitized.html, inlineAssets),
           blockedRemoteCount: sanitized.blockedRemoteCount,
           senderTrusted,
           attachments
-        };
-      });
+        });
+      }
+      return results;
     }
   );
 
@@ -1561,6 +1622,69 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   ipcMain.handle(IPC_CHANNELS.OOO_LIST, () => deps.oooRepo.listConfigs());
   ipcMain.handle(IPC_CHANNELS.OOO_SAVE, async (_e, input: OutOfOfficeInput) =>
     saveOooConfigWithRemoteSync(deps, input)
+  );
+
+  // App Lock, Encrypted Backup & Update Checker (Milestone 4)
+  ipcMain.handle(
+    IPC_CHANNELS.SECURITY_SET_PIN,
+    (_e, pin: string, idleMinutes?: number) => deps.appLockService.setPin(pin, idleMinutes)
+  );
+  ipcMain.handle(IPC_CHANNELS.SECURITY_DISABLE_PIN, (_e, currentPin: string) =>
+    deps.appLockService.disablePin(currentPin)
+  );
+  ipcMain.handle(IPC_CHANNELS.SECURITY_VERIFY_PIN, (_e, pin: string) =>
+    deps.appLockService.verify(pin)
+  );
+
+  ipcMain.handle(IPC_CHANNELS.BACKUP_EXPORT, async (_e, password: string) => {
+    const encrypted = createEncryptedBackup(deps.db, password);
+    const saveRes = await dialog.showSaveDialog({
+      defaultPath: `meridian-backup-${new Date().toISOString().slice(0, 10)}.meridian-backup`,
+      filters: [{ name: 'Meridian Encrypted Backup', extensions: ['meridian-backup', 'json'] }]
+    });
+    if (saveRes.canceled || !saveRes.filePath) {
+      return { cancelled: true };
+    }
+    writeFileSync(saveRes.filePath, encrypted, 'utf8');
+    return { savedPath: saveRes.filePath };
+  });
+
+  ipcMain.handle(IPC_CHANNELS.BACKUP_RESTORE, async (_e, password: string) => {
+    const openRes = await dialog.showOpenDialog({
+      filters: [{ name: 'Meridian Encrypted Backup', extensions: ['meridian-backup', 'json'] }],
+      properties: ['openFile']
+    });
+    if (openRes.canceled || !openRes.filePaths[0]) {
+      return {
+        ok: false,
+        cancelled: true,
+        restoredCounts: {
+          settings: 0,
+          labels: 0,
+          contacts: 0,
+          signatures: 0,
+          templates: 0,
+          rules: 0,
+          tasks: 0,
+          mirrorRules: 0,
+          oooConfigs: 0,
+          trustedSenders: 0
+        }
+      };
+    }
+    const content = readFileSync(openRes.filePaths[0], 'utf8');
+    const result = restoreEncryptedBackup(deps.db, content, password);
+    deps.notifyMailUpdated();
+    deps.notifyCalendarUpdated();
+    return result;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.APP_GET_VERSION, () => app.getVersion());
+  ipcMain.handle(IPC_CHANNELS.APP_CHECK_UPDATES, async () =>
+    checkForAppUpdates({
+      currentVersion: app.getVersion(),
+      feedUrl: deps.settingsRepo.getSettings().updateFeedUrl
+    })
   );
 
   ipcMain.handle(IPC_CHANNELS.CALENDAR_EXPORT_ICS, async (_e, calendarId?: string) => {

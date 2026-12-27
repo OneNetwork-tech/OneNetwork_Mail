@@ -1,6 +1,6 @@
 {
   "name": "meridian-desktop",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Meridian — Unified Multi-Account Email & Calendar Desktop App",
   "main": "./out/main/index.js",
   "author": "Meridian",

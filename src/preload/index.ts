@@ -128,6 +128,16 @@ const api: MeridianApi = {
   listOooConfigs: () => ipcRenderer.invoke(IPC_CHANNELS.OOO_LIST),
   saveOooConfig: (input) => ipcRenderer.invoke(IPC_CHANNELS.OOO_SAVE, input),
 
+  setAppLockPin: (pin, idleMinutes) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SECURITY_SET_PIN, pin, idleMinutes),
+  disableAppLockPin: (currentPin) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SECURITY_DISABLE_PIN, currentPin),
+  verifyAppLockPin: (pin) => ipcRenderer.invoke(IPC_CHANNELS.SECURITY_VERIFY_PIN, pin),
+  exportEncryptedBackup: (password) => ipcRenderer.invoke(IPC_CHANNELS.BACKUP_EXPORT, password),
+  restoreEncryptedBackup: (password) => ipcRenderer.invoke(IPC_CHANNELS.BACKUP_RESTORE, password),
+  getAppVersion: () => ipcRenderer.invoke(IPC_CHANNELS.APP_GET_VERSION),
+  checkForUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.APP_CHECK_UPDATES),
+
   summarizeThread: (threadId) => ipcRenderer.invoke(IPC_CHANNELS.AI_SUMMARIZE_THREAD, threadId),
   draftReply: (threadId, tone) => ipcRenderer.invoke(IPC_CHANNELS.AI_DRAFT_REPLY, threadId, tone),
   generateMeetingBrief: (eventTitle, attendeeEmails) =>
@@ -158,7 +168,8 @@ const api: MeridianApi = {
   onMailUpdated: (cb) => subscribe(IPC_EVENTS.MAIL_UPDATED, () => cb()),
   onCalendarUpdated: (cb) => subscribe(IPC_EVENTS.CALENDAR_UPDATED, () => cb()),
   onTrayAction: (cb) => subscribe(IPC_EVENTS.TRAY_ACTION, cb),
-  onUndoSendQueued: (cb) => subscribe(IPC_EVENTS.UNDO_SEND_QUEUED, cb)
+  onUndoSendQueued: (cb) => subscribe(IPC_EVENTS.UNDO_SEND_QUEUED, cb),
+  onWindowMaximized: (cb) => subscribe(IPC_EVENTS.WINDOW_MAXIMIZED, cb)
 };
 
 contextBridge.exposeInMainWorld('meridian', api);
