@@ -26,6 +26,7 @@ nsis:
 linux:
   icon: build/icon.png
   executableName: onenetwork-mail
+  maintainer: OneNetwork <support@onenetwork.mail>
   category: Network;Email;Calendar
   desktop:
     Name: OneNetwork Mail

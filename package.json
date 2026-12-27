@@ -2,8 +2,9 @@
   "name": "onenetwork-mail",
   "version": "2.0.0",
   "description": "OneNetwork Mail — Unified Multi-Account Email & Calendar Desktop App",
+  "homepage": "https://github.com/onenetwork/onenetwork-mail",
   "main": "./out/main/index.js",
-  "author": "OneNetwork",
+  "author": "OneNetwork <support@onenetwork.mail>",
   "private": true,
   "scripts": {
     "dev": "electron-vite dev",
