@@ -19,7 +19,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   aiProvider: 'local',
   aiModel: 'gemini-2.5-flash',
   aiBaseUrl: '',
-  aiApiKeyConfigured: false
+  aiApiKeyConfigured: false,
+  secondaryTimezone: '',
+  focusTimeCalendarId: '',
+  focusTimeDailyMinutes: 120,
+  focusTimeStartHour: 9,
+  focusTimeEndHour: 12
 };
 
 const GOOGLE_SECRET_KEY = 'googleClientSecretRef';

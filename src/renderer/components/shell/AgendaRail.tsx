@@ -123,6 +123,7 @@ export function AgendaRail(): React.ReactElement {
                       attendees: ev.attendees,
                       reminderMinutes: ev.reminderMinutes,
                       sourceMessageId: ev.sourceMessageId,
+                      mirrorRuleId: ev.mirrorRuleId ?? null,
                       occurrenceOriginalStartAt: ev.isRecurring ? ev.startAt : undefined,
                       occurrenceOriginalEndAt: ev.isRecurring ? ev.endAt : undefined
                     })

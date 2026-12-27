@@ -6,6 +6,7 @@ import type {
   SyncStatusEvent
 } from '../../shared/types';
 import type { AccountsRepo } from '../db/accountsRepo';
+import type { BusyMirrorRepo } from '../db/busyMirrorRepo';
 import type { CalendarsRepo } from '../db/calendarsRepo';
 import type { MessagesRepo } from '../db/messagesRepo';
 import type { OutboxRepo } from '../db/outboxRepo';
@@ -13,6 +14,7 @@ import type { RulesRepo } from '../db/rulesRepo';
 import type { ScheduledSendRepo } from '../db/scheduledSendRepo';
 import type { FollowUpsRepo } from '../db/followUpsRepo';
 import type { SettingsRepo } from '../db/settingsRepo';
+import { reconcileBusyMirrors } from '../domain/busyMirror';
 import { expandEventsInRange } from '../domain/recurrence';
 import { evaluateRulesForMessage } from '../domain/rulesEngine';
 import type { CredentialStore } from '../security/credentialStore';
@@ -32,6 +34,7 @@ export interface SyncManagerDeps {
   rulesRepo?: RulesRepo;
   scheduledSendRepo?: ScheduledSendRepo;
   followUpsRepo?: FollowUpsRepo;
+  mirrorRepo?: BusyMirrorRepo;
   credentialStore?: CredentialStore;
   resolveAdapter: (account: Account) => ProviderAdapter | null;
   onSendScheduledMail?: (payload: SendMailInput) => Promise<void>;
@@ -50,6 +53,8 @@ export class SyncManager {
   private readonly firedReminders = new Set<string>();
   private readonly syncingAccounts = new Set<string>();
   private processingScheduled = false;
+  private processingOutbox = false;
+  private outboxRerunRequested = false;
 
   constructor(private readonly deps: SyncManagerDeps) {}
 
@@ -283,6 +288,20 @@ export class SyncManager {
       if (account.capabilities.calendar && adapter.syncCalendar) {
         const res = await adapter.syncCalendar(ctx);
         if (res.added > 0 || (res.updated ?? 0) > 0) calChanged = true;
+        if (this.deps.mirrorRepo) {
+          const mirrorRes = reconcileBusyMirrors({
+            calendarsRepo: this.deps.calendarsRepo,
+            mirrorRepo: this.deps.mirrorRepo,
+            accountsRepo: this.deps.accountsRepo,
+            outboxRepo: this.deps.outboxRepo
+          });
+          if (mirrorRes.created > 0 || mirrorRes.updated > 0 || mirrorRes.deleted > 0) {
+            calChanged = true;
+          }
+          if (mirrorRes.hasRemoteMutations) {
+            await this.processOutbox();
+          }
+        }
       }
 
       const now = new Date().toISOString();
@@ -328,55 +347,69 @@ export class SyncManager {
   }
 
   async processOutbox(nowIso = new Date().toISOString()): Promise<void> {
-    const due = this.deps.outboxRepo.listDue(nowIso);
-    const nowMs = new Date(nowIso).getTime();
+    if (this.processingOutbox) {
+      this.outboxRerunRequested = true;
+      return;
+    }
+    this.processingOutbox = true;
+    try {
+      let currentNowIso = nowIso;
+      do {
+        this.outboxRerunRequested = false;
+        const due = this.deps.outboxRepo.listDue(currentNowIso);
+        const nowMs = new Date(currentNowIso).getTime();
 
-    for (const mutation of due) {
-      const account = this.deps.accountsRepo.getAccount(mutation.accountId);
-      if (!account) {
-        this.deps.outboxRepo.markSucceeded(mutation.id);
-        continue;
-      }
-      const adapter = this.deps.resolveAdapter(account);
-      if (!adapter?.applyOutboxMutation) {
-        this.deps.outboxRepo.markSucceeded(mutation.id);
-        continue;
-      }
+        for (const mutation of due) {
+          const account = this.deps.accountsRepo.getAccount(mutation.accountId);
+          if (!account) {
+            this.deps.outboxRepo.markSucceeded(mutation.id);
+            continue;
+          }
+          const adapter = this.deps.resolveAdapter(account);
+          if (!adapter?.applyOutboxMutation) {
+            this.deps.outboxRepo.markSucceeded(mutation.id);
+            continue;
+          }
 
-      try {
-        const ctx = this.buildContext(account);
-        await adapter.applyOutboxMutation(mutation, ctx);
-        this.deps.outboxRepo.markSucceeded(mutation.id);
-      } catch (err) {
-        if (err instanceof EtagConflictError) {
-          // Server-wins resolution with non-destructive conflict notification
-          this.deps.calendarsRepo.upsertEvent(err.serverEvent);
-          this.deps.outboxRepo.markSucceeded(mutation.id);
-          this.deps.onConflict({
-            accountId: account.id,
-            entityType: 'event',
-            entityId: err.serverEvent.id,
-            title: err.serverEvent.title,
-            message: err.message,
-            localCopy: mutation.payload
-          });
-          this.deps.onCalendarUpdated();
-        } else if (err instanceof ReauthRequiredError) {
-          this.deps.accountsRepo.updateSyncStatus(account.id, { lastError: 'REAUTH_REQUIRED' });
-          const nextRetry = new Date(nowMs + 15 * 60_000).toISOString();
-          this.deps.outboxRepo.markFailed(mutation.id, 'REAUTH_REQUIRED', nextRetry);
-          this.deps.onStatus({
-            accountId: account.id,
-            state: 'reauth_required',
-            message: 'Re-authentication required to flush pending changes.'
-          });
-        } else {
-          const backoffSeconds = Math.min(3600, 30 * Math.pow(2, mutation.attempts));
-          const nextRetry = new Date(nowMs + backoffSeconds * 1000).toISOString();
-          const message = err instanceof Error ? err.message : String(err);
-          this.deps.outboxRepo.markFailed(mutation.id, message, nextRetry);
+          try {
+            const ctx = this.buildContext(account);
+            await adapter.applyOutboxMutation(mutation, ctx);
+            this.deps.outboxRepo.markSucceeded(mutation.id);
+          } catch (err) {
+            if (err instanceof EtagConflictError) {
+              // Server-wins resolution with non-destructive conflict notification
+              this.deps.calendarsRepo.upsertEvent(err.serverEvent);
+              this.deps.outboxRepo.markSucceeded(mutation.id);
+              this.deps.onConflict({
+                accountId: account.id,
+                entityType: 'event',
+                entityId: err.serverEvent.id,
+                title: err.serverEvent.title,
+                message: err.message,
+                localCopy: mutation.payload
+              });
+              this.deps.onCalendarUpdated();
+            } else if (err instanceof ReauthRequiredError) {
+              this.deps.accountsRepo.updateSyncStatus(account.id, { lastError: 'REAUTH_REQUIRED' });
+              const nextRetry = new Date(nowMs + 15 * 60_000).toISOString();
+              this.deps.outboxRepo.markFailed(mutation.id, 'REAUTH_REQUIRED', nextRetry);
+              this.deps.onStatus({
+                accountId: account.id,
+                state: 'reauth_required',
+                message: 'Re-authentication required to flush pending changes.'
+              });
+            } else {
+              const backoffSeconds = Math.min(3600, 30 * Math.pow(2, mutation.attempts));
+              const nextRetry = new Date(nowMs + backoffSeconds * 1000).toISOString();
+              const message = err instanceof Error ? err.message : String(err);
+              this.deps.outboxRepo.markFailed(mutation.id, message, nextRetry);
+            }
+          }
         }
-      }
+        currentNowIso = new Date().toISOString();
+      } while (this.outboxRerunRequested);
+    } finally {
+      this.processingOutbox = false;
     }
   }
 

@@ -1,10 +1,12 @@
 import type { AccountsRepo } from '../db/accountsRepo';
+import { BusyMirrorRepo } from '../db/busyMirrorRepo';
 import type { CalendarsRepo } from '../db/calendarsRepo';
 import { ContactsRepo } from '../db/contactsRepo';
 import { FollowUpsRepo } from '../db/followUpsRepo';
 import { LabelsRepo } from '../db/labelsRepo';
 import type { MessagesRepo } from '../db/messagesRepo';
 import { SignaturesTemplatesRepo } from '../db/signaturesTemplatesRepo';
+import { TasksRepo } from '../db/tasksRepo';
 
 export interface DemoRepos {
   accountsRepo: AccountsRepo;
@@ -708,6 +710,45 @@ export function seedDemoWorkspace(repos: DemoRepos): void {
     recipientEmail: 'priya@kestrel.design',
     remindAt: relativeIso(2, 9, 0),
     createdAt: relativeIso(-1, 15, 0)
+  });
+
+  // Milestone 2 sample Tasks & Busy Mirror rule
+  const tasksRepo = new TasksRepo(db);
+  const mirrorRepo = new BusyMirrorRepo(db);
+
+  tasksRepo.upsertTask({
+    id: 'demo-task-1',
+    title: 'Sign off Q4 infrastructure migration checklist',
+    notes: 'Verify worker queue budget savings with Finance before Friday.',
+    dueDate: relativeIso(1, 17, 0).slice(0, 10),
+    durationMinutes: 45,
+    priority: 'high',
+    sourceMessageId: 'demo-msg-1a'
+  });
+  tasksRepo.upsertTask({
+    id: 'demo-task-2',
+    title: 'Draft Kestrel Design discovery agenda',
+    notes: 'Include typography exploration and retainer timeline.',
+    dueDate: relativeIso(2, 12, 0).slice(0, 10),
+    durationMinutes: 30,
+    priority: 'medium',
+    sourceMessageId: 'demo-msg-3'
+  });
+  tasksRepo.upsertTask({
+    id: 'demo-task-3',
+    title: 'Confirm airport pickup time with Samira',
+    notes: 'Share Terminal 2 landing details.',
+    dueDate: relativeIso(0, 18, 0).slice(0, 10),
+    durationMinutes: 15,
+    priority: 'low'
+  });
+
+  mirrorRepo.upsertRule({
+    id: 'demo-mirror-1',
+    sourceCalendarId: personalCal.id,
+    targetCalendarId: workCal.id,
+    label: 'Busy',
+    enabled: true
   });
 
   repos.accountsRepo.recalculateFolderCounts();

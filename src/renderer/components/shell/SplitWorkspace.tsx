@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { useAppStore } from '../../store/appStore';
 import { ThreadList } from '../mail/ThreadList';
 import { ThreadReader } from '../mail/ThreadReader';
@@ -8,8 +8,13 @@ export function SplitWorkspace(): React.ReactElement {
   const calendarAnchorDate = useAppStore((s) => s.calendarAnchorDate);
   const events = useAppStore((s) => s.events);
   const calendars = useAppStore((s) => s.calendars);
+  const settings = useAppStore((s) => s.settings);
   const openEventEditor = useAppStore((s) => s.openEventEditor);
   const rescheduleEvent = useAppStore((s) => s.rescheduleEvent);
+  const readOnlyCalendarIds = useMemo(
+    () => new Set(calendars.filter((c) => c.readOnly).map((c) => c.id)),
+    [calendars]
+  );
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -29,6 +34,8 @@ export function SplitWorkspace(): React.ReactElement {
           mode="day"
           anchorDate={calendarAnchorDate}
           events={events}
+          secondaryTimezone={settings.secondaryTimezone}
+          readOnlyCalendarIds={readOnlyCalendarIds}
           onSlotClick={(startAt, endAt) => openEventEditor({ startAt, endAt })}
           onEventReschedule={(ev, newStart, newEnd) => void rescheduleEvent(ev, newStart, newEnd)}
           onThreadDropOnSlot={(thread, startAt, endAt) => {
@@ -64,6 +71,7 @@ export function SplitWorkspace(): React.ReactElement {
               attendees: ev.attendees,
               reminderMinutes: ev.reminderMinutes,
               sourceMessageId: ev.sourceMessageId,
+              mirrorRuleId: ev.mirrorRuleId ?? null,
               occurrenceOriginalStartAt: ev.isRecurring ? ev.startAt : undefined,
               occurrenceOriginalEndAt: ev.isRecurring ? ev.endAt : undefined
             })

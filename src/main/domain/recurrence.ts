@@ -47,6 +47,8 @@ function toOccurrence(
     attendees: event.attendees,
     reminderMinutes: event.reminderMinutes,
     sourceMessageId: event.sourceMessageId,
+    mirrorRuleId: event.mirrorRuleId ?? null,
+    mirrorSourceEventId: event.mirrorSourceEventId ?? null,
     conflictCount: 0,
     conflictingEventIds: []
   };

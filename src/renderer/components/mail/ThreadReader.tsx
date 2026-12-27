@@ -5,6 +5,7 @@ import {
   BellRing,
   CalendarPlus,
   Check,
+  CheckSquare,
   Clock,
   Download,
   ExternalLink,
@@ -55,6 +56,7 @@ export function ThreadReader({ isPopout = false, onClosePopout }: ThreadReaderPr
   const openComposer = useAppStore((s) => s.openComposer);
   const openPopout = useAppStore((s) => s.openPopout);
   const openEventFromMessage = useAppStore((s) => s.openEventFromMessage);
+  const saveTask = useAppStore((s) => s.saveTask);
   const sendComposedMail = useAppStore((s) => s.sendComposedMail);
   const setThreadLabels = useAppStore((s) => s.setThreadLabels);
   const dismissFollowUp = useAppStore((s) => s.dismissFollowUp);
@@ -275,6 +277,23 @@ export function ThreadReader({ isPopout = false, onClosePopout }: ThreadReaderPr
               Unsubscribe
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() =>
+              void saveTask({
+                title: latest.subject.replace(/^(Re:|Fwd:)\s*/i, '') || 'Follow up email',
+                notes: latest.snippet,
+                durationMinutes: 30,
+                priority: 'medium',
+                sourceMessageId: latest.id
+              })
+            }
+            className="flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium text-emerald-400 transition hover:border-emerald-500/60"
+          >
+            <CheckSquare className="h-3.5 w-3.5" />
+            Turn into Task
+          </button>
 
           <button
             type="button"

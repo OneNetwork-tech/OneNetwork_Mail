@@ -5,6 +5,8 @@ import type {
   AiSummaryResult,
   AppSettings,
   Attachment,
+  BusyMirrorRule,
+  BusyMirrorRuleInput,
   Calendar,
   CalendarEvent,
   ConnectionTestResult,
@@ -38,6 +40,8 @@ import type {
   SendMailInput,
   SyncConflictEvent,
   SyncStatusEvent,
+  TaskInput,
+  TaskItem,
   ThreadListQuery,
   ThreadSummary,
   UndoSendQueuedEvent,
@@ -115,8 +119,20 @@ export const IPC_CHANNELS = Object.freeze({
   CALENDAR_DELETE_OCCURRENCE: 'calendar:deleteOccurrence',
   CALENDAR_FREE_SLOTS: 'calendar:freeSlots',
   CALENDAR_MEETING_PREP: 'calendar:meetingPrep',
+  CALENDAR_SCHEDULE_FOCUS_TIME: 'calendar:scheduleFocusTime',
   CALENDAR_IMPORT_ICS: 'calendar:importIcs',
   CALENDAR_EXPORT_ICS: 'calendar:exportIcs',
+
+  TASKS_LIST: 'tasks:list',
+  TASKS_SAVE: 'tasks:save',
+  TASKS_TOGGLE: 'tasks:toggle',
+  TASKS_DELETE: 'tasks:delete',
+  TASKS_SCHEDULE_ON_SLOT: 'tasks:scheduleOnSlot',
+
+  MIRROR_RULES_LIST: 'mirror:listRules',
+  MIRROR_RULES_SAVE: 'mirror:saveRule',
+  MIRROR_RULES_DELETE: 'mirror:deleteRule',
+  MIRROR_SYNC_NOW: 'mirror:syncNow',
 
   AI_SUMMARIZE_THREAD: 'ai:summarizeThread',
   AI_DRAFT_REPLY: 'ai:draftReply',
@@ -243,8 +259,24 @@ export interface MeridianApi {
     formattedText: string;
   }>;
   getMeetingPrep?(attendeeEmails: string[]): Promise<MeetingPrepContext>;
+  scheduleFocusTime?(options?: { days?: number }): Promise<{ scheduled: number }>;
   importIcs(accountId: string, calendarId: string, icsText?: string): Promise<{ imported: number }>;
   exportIcs(calendarId?: string): Promise<{ icsText: string; savedPath?: string }>;
+
+  listTasks?(filter?: { status?: 'todo' | 'done' | 'all' }): Promise<TaskItem[]>;
+  saveTask?(input: TaskInput): Promise<TaskItem>;
+  toggleTask?(taskId: string): Promise<TaskItem | null>;
+  deleteTask?(taskId: string): Promise<void>;
+  scheduleTaskOnSlot?(
+    taskId: string,
+    calendarId: string,
+    startIso: string
+  ): Promise<{ task: TaskItem; event: CalendarEvent }>;
+
+  listMirrorRules?(): Promise<BusyMirrorRule[]>;
+  saveMirrorRule?(input: BusyMirrorRuleInput): Promise<BusyMirrorRule>;
+  deleteMirrorRule?(ruleId: string): Promise<void>;
+  syncBusyMirrors?(): Promise<{ created: number; updated: number; deleted: number }>;
 
   summarizeThread?(threadId: string): Promise<AiSummaryResult>;
   draftReply?(threadId: string, tone?: 'concise' | 'friendly' | 'formal'): Promise<AiDraftResult>;

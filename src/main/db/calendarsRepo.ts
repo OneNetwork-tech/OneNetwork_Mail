@@ -45,6 +45,8 @@ interface EventRow {
   attendees_json: string;
   reminder_minutes: number | null;
   source_message_id: string | null;
+  mirror_rule_id: string | null;
+  mirror_source_event_id: string | null;
   updated_at: string;
 }
 
@@ -86,6 +88,8 @@ function mapEvent(row: EventRow): CalendarEvent {
     attendees: JSON.parse(row.attendees_json) as EventAttendee[],
     reminderMinutes: row.reminder_minutes,
     sourceMessageId: row.source_message_id,
+    mirrorRuleId: row.mirror_rule_id ?? null,
+    mirrorSourceEventId: row.mirror_source_event_id ?? null,
     updatedAt: row.updated_at
   };
 }
@@ -167,8 +171,8 @@ export class CalendarsRepo {
         `INSERT INTO events (
           id, account_id, calendar_id, remote_uid, etag, title, description, location,
           meeting_url, start_at, end_at, is_all_day, timezone, rrule, exdates_json, parent_event_id, recurrence_id,
-          status, rsvp_status, attendees_json, reminder_minutes, source_message_id, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          status, rsvp_status, attendees_json, reminder_minutes, source_message_id, mirror_rule_id, mirror_source_event_id, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           calendar_id = excluded.calendar_id,
           remote_uid = COALESCE(excluded.remote_uid, events.remote_uid),
@@ -190,6 +194,8 @@ export class CalendarsRepo {
           attendees_json = excluded.attendees_json,
           reminder_minutes = excluded.reminder_minutes,
           source_message_id = COALESCE(excluded.source_message_id, events.source_message_id),
+          mirror_rule_id = excluded.mirror_rule_id,
+          mirror_source_event_id = excluded.mirror_source_event_id,
           updated_at = excluded.updated_at`
       )
       .run(
@@ -215,6 +221,8 @@ export class CalendarsRepo {
         JSON.stringify(event.attendees),
         event.reminderMinutes,
         event.sourceMessageId,
+        event.mirrorRuleId ?? null,
+        event.mirrorSourceEventId ?? null,
         event.updatedAt
       );
 
@@ -249,6 +257,8 @@ export class CalendarsRepo {
       attendees: input.attendees ?? [],
       reminderMinutes: input.reminderMinutes ?? 15,
       sourceMessageId: input.sourceMessageId ?? existing?.sourceMessageId ?? null,
+      mirrorRuleId: existing?.mirrorRuleId ?? null,
+      mirrorSourceEventId: existing?.mirrorSourceEventId ?? null,
       updatedAt: now
     });
   }
@@ -271,6 +281,12 @@ export class CalendarsRepo {
         data.parentEventId !== undefined ? data.parentEventId : (existing?.parentEventId ?? null),
       recurrenceId:
         data.recurrenceId !== undefined ? data.recurrenceId : (existing?.recurrenceId ?? null),
+      mirrorRuleId:
+        data.mirrorRuleId !== undefined ? data.mirrorRuleId : (existing?.mirrorRuleId ?? null),
+      mirrorSourceEventId:
+        data.mirrorSourceEventId !== undefined
+          ? data.mirrorSourceEventId
+          : (existing?.mirrorSourceEventId ?? null),
       id: existing?.id ?? randomUUID(),
       accountId,
       calendarId,
@@ -329,6 +345,8 @@ export class CalendarsRepo {
       attendees: override.attendees ?? master.attendees,
       reminderMinutes: override.reminderMinutes ?? master.reminderMinutes,
       sourceMessageId: override.sourceMessageId ?? master.sourceMessageId,
+      mirrorRuleId: null,
+      mirrorSourceEventId: null,
       updatedAt: now
     });
   }

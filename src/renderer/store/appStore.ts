@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import type {
   Account,
   AppSettings,
+  BusyMirrorRule,
+  BusyMirrorRuleInput,
   Calendar,
   ContactInput,
   EmailSignature,
@@ -25,6 +27,8 @@ import type {
   SenderSummary,
   SyncConflictEvent,
   SyncStatusEvent,
+  TaskInput,
+  TaskItem,
   ThreadSummary,
   UndoSendQueuedEvent,
   UpdateSettingsInput
@@ -61,6 +65,7 @@ export interface ComposerDraftState {
 export interface EventEditorDraft extends Partial<SaveEventInput> {
   occurrenceOriginalStartAt?: string;
   occurrenceOriginalEndAt?: string;
+  mirrorRuleId?: string | null;
 }
 
 export interface PendingUndoSend {
@@ -94,6 +99,9 @@ export interface AppStoreState {
   followUps: FollowUp[];
   scheduledSends: ScheduledSend[];
   outboxMutations: OutboxMutation[];
+  tasks: TaskItem[];
+  mirrorRules: BusyMirrorRule[];
+  tasksPanelOpen: boolean;
   settings: AppSettings;
 
   // Mail state
@@ -204,6 +212,16 @@ export interface AppStoreState {
     newStartIso: string,
     newEndIso: string
   ) => Promise<void>;
+  toggleTasksPanel: () => void;
+  refreshM2Meta: () => Promise<void>;
+  saveTask: (input: TaskInput) => Promise<void>;
+  toggleTask: (taskId: string) => Promise<void>;
+  deleteTask: (taskId: string) => Promise<void>;
+  scheduleTaskOnSlot: (taskId: string, calendarId: string, startIso: string) => Promise<void>;
+  saveMirrorRule: (input: BusyMirrorRuleInput) => Promise<void>;
+  deleteMirrorRule: (ruleId: string) => Promise<void>;
+  syncBusyMirrors: () => Promise<void>;
+  scheduleFocusTime: (days?: number) => Promise<void>;
 
   // Modals
   openComposer: (draft?: Partial<ComposerDraftState>) => void;
@@ -285,7 +303,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   aiProvider: 'local',
   aiModel: 'gemini-2.5-flash',
   aiBaseUrl: '',
-  aiApiKeyConfigured: false
+  aiApiKeyConfigured: false,
+  secondaryTimezone: '',
+  focusTimeCalendarId: '',
+  focusTimeDailyMinutes: 120,
+  focusTimeStartHour: 9,
+  focusTimeEndHour: 12
 };
 
 const initialBaseState = {
@@ -304,6 +327,9 @@ const initialBaseState = {
   followUps: [] as FollowUp[],
   scheduledSends: [] as ScheduledSend[],
   outboxMutations: [] as OutboxMutation[],
+  tasks: [] as TaskItem[],
+  mirrorRules: [] as BusyMirrorRule[],
+  tasksPanelOpen: true,
   settings: DEFAULT_SETTINGS,
   smartView: 'unified_inbox' as MailSmartView,
   selectedFolderId: null as string | null,
@@ -363,7 +389,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       followUps,
       scheduledSends,
       outboxMutations,
-      people
+      people,
+      tasks,
+      mirrorRules
     ] = await Promise.all([
       api.listAccounts(),
       api.listFolders(),
@@ -376,7 +404,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       api.listFollowUps?.() ?? Promise.resolve([]),
       api.listScheduledSends?.() ?? Promise.resolve([]),
       api.listOutboxMutations?.() ?? Promise.resolve([]),
-      api.listPeople?.() ?? Promise.resolve([])
+      api.listPeople?.() ?? Promise.resolve([]),
+      api.listTasks?.() ?? Promise.resolve([]),
+      api.listMirrorRules?.() ?? Promise.resolve([])
     ]);
 
     applyThemeClass(settings.theme);
@@ -393,6 +423,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       scheduledSends,
       outboxMutations,
       people,
+      tasks,
+      mirrorRules,
       initialized: true
     });
 
@@ -883,7 +915,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   deleteEvent: async (eventId) => {
     await window.meridian.deleteEvent(eventId);
     set({ eventEditorDraft: null });
-    await Promise.all([get().refreshEvents(), get().refreshTodayEvents()]);
+    await Promise.all([get().refreshEvents(), get().refreshTodayEvents(), get().refreshM2Meta()]);
     get().pushToast({ tone: 'info', title: 'Event deleted' });
   },
 
@@ -904,6 +936,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   rescheduleEvent: async (ev, newStartIso, newEndIso) => {
+    if (ev.mirrorRuleId) {
+      get().pushToast({
+        tone: 'warning',
+        title: 'Mirrored Busy events are managed by Privacy Shield'
+      });
+      return;
+    }
     const cal = get().calendars.find((c) => c.id === ev.calendarId);
     if (cal?.readOnly) {
       get().pushToast({ tone: 'warning', title: 'Read-only calendar cannot be rescheduled' });
@@ -935,6 +974,87 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     } else {
       await get().saveEvent(payload);
     }
+  },
+
+  toggleTasksPanel: () => set((s) => ({ tasksPanelOpen: !s.tasksPanelOpen })),
+
+  refreshM2Meta: async () => {
+    const api = window.meridian;
+    if (!api) return;
+    const [tasks, mirrorRules] = await Promise.all([
+      api.listTasks?.() ?? Promise.resolve(get().tasks),
+      api.listMirrorRules?.() ?? Promise.resolve(get().mirrorRules)
+    ]);
+    set({ tasks, mirrorRules });
+  },
+
+  saveTask: async (input) => {
+    if (!window.meridian.saveTask) return;
+    await window.meridian.saveTask(input);
+    await get().refreshM2Meta();
+    get().pushToast({ tone: 'success', title: input.id ? 'Task updated' : 'Task added' });
+  },
+
+  toggleTask: async (taskId) => {
+    if (!window.meridian.toggleTask) return;
+    await window.meridian.toggleTask(taskId);
+    await get().refreshM2Meta();
+  },
+
+  deleteTask: async (taskId) => {
+    if (!window.meridian.deleteTask) return;
+    await window.meridian.deleteTask(taskId);
+    await get().refreshM2Meta();
+    get().pushToast({ tone: 'info', title: 'Task removed' });
+  },
+
+  scheduleTaskOnSlot: async (taskId, calendarId, startIso) => {
+    if (!window.meridian.scheduleTaskOnSlot) return;
+    const res = await window.meridian.scheduleTaskOnSlot(taskId, calendarId, startIso);
+    await Promise.all([get().refreshM2Meta(), get().refreshEvents(), get().refreshTodayEvents()]);
+    get().pushToast({
+      tone: 'success',
+      title: `Time-blocked "${res.task.title}"`,
+      detail: new Date(res.event.startAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    });
+  },
+
+  saveMirrorRule: async (input) => {
+    if (!window.meridian.saveMirrorRule) return;
+    await window.meridian.saveMirrorRule(input);
+    await Promise.all([get().refreshM2Meta(), get().refreshEvents(), get().refreshTodayEvents()]);
+    get().pushToast({ tone: 'success', title: 'Busy Mirror rule saved & synced' });
+  },
+
+  deleteMirrorRule: async (ruleId) => {
+    if (!window.meridian.deleteMirrorRule) return;
+    await window.meridian.deleteMirrorRule(ruleId);
+    await Promise.all([get().refreshM2Meta(), get().refreshEvents(), get().refreshTodayEvents()]);
+    get().pushToast({ tone: 'info', title: 'Busy Mirror rule removed' });
+  },
+
+  syncBusyMirrors: async () => {
+    if (!window.meridian.syncBusyMirrors) return;
+    const res = await window.meridian.syncBusyMirrors();
+    await Promise.all([get().refreshEvents(), get().refreshTodayEvents()]);
+    get().pushToast({
+      tone: 'success',
+      title: 'Busy mirrors synced',
+      detail: `${res.created} created, ${res.updated} updated, ${res.deleted} removed`
+    });
+  },
+
+  scheduleFocusTime: async (days = 7) => {
+    if (!window.meridian.scheduleFocusTime) return;
+    const res = await window.meridian.scheduleFocusTime({ days });
+    await Promise.all([get().refreshEvents(), get().refreshTodayEvents()]);
+    get().pushToast({
+      tone: res.scheduled > 0 ? 'success' : 'info',
+      title:
+        res.scheduled > 0
+          ? `Protected ${res.scheduled} Focus Time block${res.scheduled === 1 ? '' : 's'}`
+          : 'Focus Time already protected or no open slots found'
+    });
   },
 
   openComposer: (draft) => {
@@ -1062,7 +1182,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         sourceMessageId: draft?.sourceMessageId ?? null,
         id: draft?.id,
         occurrenceOriginalStartAt: draft?.occurrenceOriginalStartAt,
-        occurrenceOriginalEndAt: draft?.occurrenceOriginalEndAt
+        occurrenceOriginalEndAt: draft?.occurrenceOriginalEndAt,
+        mirrorRuleId: draft?.mirrorRuleId ?? null
       }
     });
   },
@@ -1103,7 +1224,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       window.meridian.listCalendars()
     ]);
     set({ accounts, folders, calendars });
-    await Promise.all([get().refreshThreads(), get().refreshEvents(), get().refreshTodayEvents()]);
+    await Promise.all([
+      get().refreshThreads(),
+      get().refreshEvents(),
+      get().refreshTodayEvents(),
+      get().refreshM2Meta()
+    ]);
   },
 
   refreshSenders: async (query) => {
