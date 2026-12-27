@@ -1,6 +1,10 @@
 import type { AccountsRepo } from '../db/accountsRepo';
 import type { CalendarsRepo } from '../db/calendarsRepo';
+import { ContactsRepo } from '../db/contactsRepo';
+import { FollowUpsRepo } from '../db/followUpsRepo';
+import { LabelsRepo } from '../db/labelsRepo';
 import type { MessagesRepo } from '../db/messagesRepo';
+import { SignaturesTemplatesRepo } from '../db/signaturesTemplatesRepo';
 
 export interface DemoRepos {
   accountsRepo: AccountsRepo;
@@ -615,6 +619,95 @@ export function seedDemoWorkspace(repos: DemoRepos): void {
     reminderMinutes: 15,
     sourceMessageId: null,
     updatedAt: nowIso
+  });
+
+  // Milestone 1 sample Labels, Signatures, Slash Templates, VIP Contact & Follow-Up
+  const db = repos.messagesRepo.getDb();
+  const labelsRepo = new LabelsRepo(db);
+  const sigTplRepo = new SignaturesTemplatesRepo(db);
+  const contactsRepo = new ContactsRepo(db);
+  const followUpsRepo = new FollowUpsRepo(db);
+
+  const vipLabel = labelsRepo.upsertLabel({ id: 'demo-label-vip', name: 'VIP Clients', color: '#f59e0b' });
+  const finLabel = labelsRepo.upsertLabel({ id: 'demo-label-fin', name: 'Finance', color: '#10b981' });
+  labelsRepo.addLabelToThreads(['demo-thread-3'], vipLabel.id);
+  labelsRepo.addLabelToThreads(['demo-thread-1', 'demo-thread-7'], finLabel.id);
+
+  sigTplRepo.upsertSignature({
+    id: 'demo-sig-work',
+    accountId: work.id,
+    name: 'Northstar Default',
+    html: '<p><strong>Alex Rivera</strong><br/>Staff Engineering Lead · Northstar<br/><span style="color:#64748b">alex@northstar.io</span></p>',
+    isDefault: true
+  });
+
+  sigTplRepo.upsertTemplate({
+    id: 'demo-tpl-followup',
+    name: 'Friendly Follow-Up',
+    shortcut: 'followup',
+    subject: 'Quick follow-up',
+    bodyText: 'Hi there,\n\nJust floating this back to the top of your inbox in case it got buried. Let me know what works best on your end!\n\nBest,\nAlex',
+    bodyHtml: '<p>Hi there,</p><p>Just floating this back to the top of your inbox in case it got buried. Let me know what works best on your end!</p><p>Best,<br/>Alex</p>'
+  });
+  sigTplRepo.upsertTemplate({
+    id: 'demo-tpl-intro',
+    name: 'Warm Intro / Scheduling',
+    shortcut: 'intro',
+    subject: 'Great connecting!',
+    bodyText: 'Hi!\n\nGreat connecting earlier. Happy to grab 30 minutes later this week to walk through next steps.\n\nWarmly,\nAlex',
+    bodyHtml: '<p>Hi!</p><p>Great connecting earlier. Happy to grab 30 minutes later this week to walk through next steps.</p><p>Warmly,<br/>Alex</p>'
+  });
+
+  contactsRepo.upsertContact({
+    id: 'demo-contact-elena',
+    email: 'elena.vance@northstar.io',
+    name: 'Elena Vance',
+    company: 'Northstar',
+    phone: '+1 (415) 555-0192',
+    notes: 'VP of Product — Q1 roadmap sponsor',
+    isVip: true
+  });
+
+  repos.messagesRepo.upsertMessage({
+    id: 'demo-msg-sent-fu',
+    accountId: studio.id,
+    folderId: folderMap.get(`${studio.id}:sent`)!,
+    remoteUid: null,
+    messageIdHeader: '<demo-fu-1@riverastudio.co>',
+    threadId: 'demo-thread-followup-1',
+    subject: 'Updated Retainer SOW — Kestrel Design',
+    fromName: 'Rivera Studio',
+    fromEmail: 'hello@riverastudio.co',
+    to: [{ name: 'Priya Nair', email: 'priya@kestrel.design' }],
+    cc: [],
+    bcc: [],
+    snippet: 'Sharing the revised Q1 retainer SOW for your signature.',
+    bodyText: 'Hi Priya,\n\nSharing the revised Q1 retainer SOW for your signature. Let me know if any milestones need tweaking.',
+    bodyHtml: '<p>Hi Priya,</p><p>Sharing the revised Q1 retainer SOW for your signature. Let me know if any milestones need tweaking.</p>',
+    date: relativeIso(-1, 15, 0),
+    isRead: true,
+    isStarred: false,
+    isPinned: false,
+    isFocused: true,
+    isArchived: false,
+    isTrashed: false,
+    isDraft: false,
+    snoozedUntil: null,
+    hasAttachments: false,
+    icsPayload: null,
+    icsRsvpStatus: null,
+    createdAt: relativeIso(-1, 15, 0)
+  });
+
+  followUpsRepo.createFollowUp({
+    id: 'demo-fu-1',
+    accountId: studio.id,
+    threadId: 'demo-thread-followup-1',
+    messageId: 'demo-msg-sent-fu',
+    subject: 'Updated Retainer SOW — Kestrel Design',
+    recipientEmail: 'priya@kestrel.design',
+    remindAt: relativeIso(2, 9, 0),
+    createdAt: relativeIso(-1, 15, 0)
   });
 
   repos.accountsRepo.recalculateFolderCounts();

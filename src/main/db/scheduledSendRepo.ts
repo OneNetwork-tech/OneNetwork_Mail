@@ -50,6 +50,31 @@ export class ScheduledSendRepo {
     return rows.map(mapScheduled);
   }
 
+  listAllVisible(): ScheduledSend[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM scheduled_sends WHERE status IN ('pending', 'failed') ORDER BY send_at ASC"
+      )
+      .all() as unknown as ScheduledRow[];
+    return rows.map(mapScheduled);
+  }
+
+  getById(id: string): ScheduledSend | null {
+    const row = this.db
+      .prepare('SELECT * FROM scheduled_sends WHERE id = ?')
+      .get(id) as unknown as ScheduledRow | undefined;
+    return row ? mapScheduled(row) : null;
+  }
+
+  reschedule(id: string, newSendAtIso: string): boolean {
+    const res = this.db
+      .prepare(
+        "UPDATE scheduled_sends SET send_at = ?, status = 'pending', last_error = NULL WHERE id = ? AND status IN ('pending', 'failed')"
+      )
+      .run(newSendAtIso, id);
+    return Number(res.changes) > 0;
+  }
+
   listDue(nowIso: string): ScheduledSend[] {
     const rows = this.db
       .prepare(

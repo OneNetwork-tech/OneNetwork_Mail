@@ -164,6 +164,11 @@ export interface ThreadSummary {
   hasAttachments: boolean;
   hasInvite: boolean;
   latestMessageId: string;
+  labels?: Label[];
+  isVip?: boolean;
+  followUpId?: string | null;
+  followUpStatus?: FollowUpStatus | null;
+  followUpRemindAt?: string | null;
 }
 
 export interface Attachment {
@@ -285,17 +290,21 @@ export type MailSmartView =
   | 'unified_inbox'
   | 'pinned'
   | 'snoozed'
+  | 'follow_ups'
+  | 'scheduled'
   | 'sent'
   | 'drafts'
   | 'archive'
   | 'trash'
-  | 'folder';
+  | 'folder'
+  | 'label';
 
 export type MailFilterMode = 'all' | 'focused' | 'other' | 'unread' | 'attachments';
 
 export interface ThreadListQuery {
   smartView: MailSmartView;
   folderId?: string;
+  labelId?: string;
   accountIds?: string[];
   filterMode?: MailFilterMode;
   search?: string;
@@ -314,6 +323,7 @@ export interface SendMailInput {
   inReplyToThreadId?: string;
   draftId?: string;
   attachments?: Array<{ filename: string; path: string; mimeType?: string }>;
+  followUpRemindAt?: string | null;
 }
 
 export interface SaveDraftInput {
@@ -496,4 +506,125 @@ export interface ParsedIcsEvent {
   organizerName: string | null;
   attendees: EventAttendee[];
   method: string | null;
+}
+
+// Milestone 1 (Meridian 2.0.0) Mail Power Types
+export interface EmailSignature {
+  id: string;
+  accountId: string;
+  name: string;
+  html: string;
+  isDefault: boolean;
+  updatedAt: string;
+}
+
+export interface EmailSignatureInput {
+  id?: string;
+  accountId: string;
+  name: string;
+  html: string;
+  isDefault?: boolean;
+}
+
+export interface EmailTemplate {
+  id: string;
+  name: string;
+  shortcut: string;
+  subject: string;
+  bodyHtml: string;
+  bodyText: string;
+  updatedAt: string;
+}
+
+export interface EmailTemplateInput {
+  id?: string;
+  name: string;
+  shortcut: string;
+  subject?: string;
+  bodyHtml: string;
+  bodyText: string;
+}
+
+export type FollowUpStatus = 'pending' | 'due' | 'replied' | 'dismissed';
+
+export interface FollowUp {
+  id: string;
+  accountId: string;
+  threadId: string;
+  messageId: string;
+  subject: string;
+  recipientEmail: string;
+  remindAt: string;
+  status: FollowUpStatus;
+  createdAt: string;
+}
+
+export interface Label {
+  id: string;
+  name: string;
+  color: string;
+  threadCount?: number;
+  createdAt: string;
+}
+
+export interface LabelInput {
+  id?: string;
+  name: string;
+  color: string;
+}
+
+export interface Contact {
+  id: string;
+  email: string;
+  name: string;
+  company: string;
+  phone: string;
+  notes: string;
+  isVip: boolean;
+  updatedAt: string;
+}
+
+export interface ContactInput {
+  id?: string;
+  email: string;
+  name: string;
+  company?: string;
+  phone?: string;
+  notes?: string;
+  isVip?: boolean;
+}
+
+export interface PersonSummary extends SenderSummary {
+  contactId: string | null;
+  company: string;
+  phone: string;
+  notes: string;
+  isVip: boolean;
+}
+
+export interface PopoutComposerPayload {
+  accountId: string;
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  bodyText: string;
+  bodyHtml: string;
+  inReplyToThreadId?: string;
+  draftId?: string;
+  attachments?: Array<{ filename: string; path: string; sizeBytes?: number }>;
+  followUpDays?: number;
+  activeSignatureId?: string | null;
+  mode: 'new' | 'reply' | 'reply_all' | 'forward';
+}
+
+export type PopoutRequest =
+  | { kind: 'composer'; draft?: Partial<PopoutComposerPayload> }
+  | { kind: 'thread'; threadId: string };
+
+export interface UndoSendQueuedEvent {
+  id: string;
+  subject: string;
+  sendAt: string;
+  payload: SendMailInput;
 }
