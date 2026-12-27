@@ -5,12 +5,14 @@ import type {
   AppSettings,
   BusyMirrorRule,
   Calendar,
+  DailyBriefingData,
   EmailSignature,
   EmailTemplate,
   ExpandedEventOccurrence,
   Folder,
   FollowUp,
   Label,
+  OutOfOfficeConfig,
   OutboxMutation,
   PersonSummary,
   SanitizedMessage,
@@ -268,7 +270,8 @@ export const DEFAULT_TEST_SETTINGS: AppSettings = {
   focusTimeCalendarId: '',
   focusTimeDailyMinutes: 120,
   focusTimeStartHour: 9,
-  focusTimeEndHour: 12
+  focusTimeEndHour: 12,
+  openBriefingOnStartup: false
 };
 
 export const SAMPLE_TASKS: TaskItem[] = [
@@ -432,6 +435,27 @@ export const SAMPLE_SENDERS: SenderSummary[] = [
     isTrusted: false
   }
 ];
+
+export const SAMPLE_BRIEFING: DailyBriefingData = {
+  generatedAt: '2026-12-27T08:00:00.000Z',
+  greeting: 'Good morning',
+  summary: 'You have 2 meetings today including 1 overlap. Focus items: 1 unread VIP email, 1 due follow-up, 1 open task.',
+  usedLocalFallback: true,
+  stats: {
+    meetingsToday: 2,
+    conflictCount: 1,
+    unreadVipCount: 1,
+    dueFollowUpCount: 1,
+    openTasksCount: 1,
+    highPriorityTasksCount: 1
+  },
+  meetings: SAMPLE_EVENTS,
+  vipUnreadThreads: [SAMPLE_THREADS[0]],
+  dueFollowUps: SAMPLE_FOLLOWUPS,
+  priorityTasks: [SAMPLE_TASKS[0]]
+};
+
+export const SAMPLE_OOO_CONFIGS: OutOfOfficeConfig[] = [];
 
 export function installMockMeridian(overrides?: Partial<MeridianApi>): MeridianApi {
   const api: MeridianApi = {
@@ -716,6 +740,31 @@ export function installMockMeridian(overrides?: Partial<MeridianApi>): MeridianA
     })),
     deleteMirrorRule: vi.fn(async () => {}),
     syncBusyMirrors: vi.fn(async () => ({ created: 1, updated: 0, deleted: 0 })),
+    getDailyBriefing: vi.fn(async (opts) => ({
+      ...SAMPLE_BRIEFING,
+      usedLocalFallback: !opts?.enhanceWithAi,
+      summary: opts?.enhanceWithAi
+        ? 'AI Executive Brief: Prioritize Architecture Review and reply to Elena Vance.'
+        : SAMPLE_BRIEFING.summary
+    })),
+    listOooConfigs: vi.fn(async () => SAMPLE_OOO_CONFIGS),
+    saveOooConfig: vi.fn(async (input) => ({
+      config: {
+        accountId: input.accountId,
+        enabled: input.enabled,
+        sessionId: 'sess-1',
+        enabledAt: new Date().toISOString(),
+        startAt: input.startAt,
+        endAt: input.endAt,
+        subject: input.subject,
+        bodyText: input.bodyText,
+        internalOnly: Boolean(input.internalOnly),
+        remoteSyncedAt: null,
+        updatedAt: new Date().toISOString()
+      },
+      syncedRemote: false,
+      remoteNote: 'Desktop OOO auto-responder is active.'
+    })),
     summarizeThread: vi.fn(async () => ({
       summary: 'Elena invited Alex to Q1 Roadmap Kickoff.',
       actionItems: ['RSVP for tomorrow at 2 PM'],
