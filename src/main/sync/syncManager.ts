@@ -8,13 +8,16 @@ import type {
 import type { AccountsRepo } from '../db/accountsRepo';
 import type { BusyMirrorRepo } from '../db/busyMirrorRepo';
 import type { CalendarsRepo } from '../db/calendarsRepo';
+import type { LabelsRepo } from '../db/labelsRepo';
 import type { MessagesRepo } from '../db/messagesRepo';
+import type { OooRepo } from '../db/oooRepo';
 import type { OutboxRepo } from '../db/outboxRepo';
 import type { RulesRepo } from '../db/rulesRepo';
 import type { ScheduledSendRepo } from '../db/scheduledSendRepo';
 import type { FollowUpsRepo } from '../db/followUpsRepo';
 import type { SettingsRepo } from '../db/settingsRepo';
 import { reconcileBusyMirrors } from '../domain/busyMirror';
+import { processOooAutoReplies } from '../domain/oooEngine';
 import { expandEventsInRange } from '../domain/recurrence';
 import { evaluateRulesForMessage } from '../domain/rulesEngine';
 import type { CredentialStore } from '../security/credentialStore';
@@ -32,12 +35,15 @@ export interface SyncManagerDeps {
   outboxRepo: OutboxRepo;
   settingsRepo: SettingsRepo;
   rulesRepo?: RulesRepo;
+  labelsRepo?: LabelsRepo;
+  oooRepo?: OooRepo;
   scheduledSendRepo?: ScheduledSendRepo;
   followUpsRepo?: FollowUpsRepo;
   mirrorRepo?: BusyMirrorRepo;
   credentialStore?: CredentialStore;
   resolveAdapter: (account: Account) => ProviderAdapter | null;
   onSendScheduledMail?: (payload: SendMailInput) => Promise<void>;
+  onSendOooReply?: (payload: SendMailInput) => Promise<void>;
   onStatus: (event: SyncStatusEvent) => void;
   onConflict: (event: SyncConflictEvent) => void;
   onNotify: (notification: { title: string; body: string }) => void;
@@ -155,12 +161,21 @@ export class SyncManager {
 
     const msgs = this.deps.messagesRepo.listRecentInboxMessages(200);
     const accountsById = new Map(this.deps.accountsRepo.listAccounts().map((a) => [a.id, a]));
+    const existingLabelIds = this.deps.labelsRepo
+      ? new Set(this.deps.labelsRepo.listLabels().map((l) => l.id))
+      : new Set<string>();
     let affected = 0;
     let enqueuedRemote = false;
 
     for (const msg of msgs) {
       const actions = evaluateRulesForMessage(
-        { fromEmail: msg.fromEmail, fromName: msg.fromName, subject: msg.subject },
+        {
+          fromEmail: msg.fromEmail,
+          fromName: msg.fromName,
+          subject: msg.subject,
+          hasAttachments: msg.hasAttachments,
+          accountId: msg.accountId
+        },
         rules
       );
       if (Object.keys(actions).length === 0) continue;
@@ -183,9 +198,11 @@ export class SyncManager {
       if (actions.isTrashed !== undefined && msg.isTrashed !== actions.isTrashed) {
         patch.isTrashed = actions.isTrashed;
       }
+
+      let threadTouched = false;
       if (Object.keys(patch).length > 0) {
         this.deps.messagesRepo.updateThreadFlags(msg.threadId, patch);
-        affected += 1;
+        threadTouched = true;
         const acc = accountsById.get(msg.accountId);
         if (
           acc &&
@@ -203,6 +220,24 @@ export class SyncManager {
           });
           enqueuedRemote = true;
         }
+      }
+
+      if (this.deps.labelsRepo && actions.applyLabelIds && actions.applyLabelIds.length > 0) {
+        const currentLabels = new Set(
+          (this.deps.labelsRepo.getLabelsForThreads([msg.threadId]).get(msg.threadId) ?? []).map(
+            (l) => l.id
+          )
+        );
+        for (const lid of actions.applyLabelIds) {
+          if (existingLabelIds.has(lid) && !currentLabels.has(lid)) {
+            this.deps.labelsRepo.addLabelToThreads([msg.threadId], lid);
+            threadTouched = true;
+          }
+        }
+      }
+
+      if (threadTouched) {
+        affected += 1;
       }
     }
     if (affected > 0) {
@@ -282,6 +317,17 @@ export class SyncManager {
           mailChanged = true;
           this.applyRulesToRecentInbox();
           this.deps.followUpsRepo?.reconcileReplies();
+          if (this.deps.oooRepo && this.deps.onSendOooReply) {
+            await processOooAutoReplies(
+              {
+                accountsRepo: this.deps.accountsRepo,
+                messagesRepo: this.deps.messagesRepo,
+                oooRepo: this.deps.oooRepo,
+                sendAutoReply: this.deps.onSendOooReply
+              },
+              accountId
+            );
+          }
         }
       }
 

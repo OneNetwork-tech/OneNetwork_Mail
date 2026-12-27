@@ -467,6 +467,12 @@ export class ImapSmtpProvider implements ProviderAdapter {
         subject: input.subject,
         text: input.bodyText,
         html: input.bodyHtml,
+        headers: input.autoSubmitted
+          ? {
+              'Auto-Submitted': 'auto-replied',
+              'X-Auto-Response-Suppress': 'All'
+            }
+          : undefined,
         attachments: input.attachments?.map((a) => ({
           filename: a.filename,
           path: a.path,

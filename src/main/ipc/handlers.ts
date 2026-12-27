@@ -14,6 +14,8 @@ import type {
   FollowUpStatus,
   LabelInput,
   MailRuleInput,
+  OutOfOfficeInput,
+  OutOfOfficeSaveResult,
   PopoutRequest,
   RsvpStatus,
   SanitizedMessage,
@@ -33,6 +35,7 @@ import type { ContactsRepo } from '../db/contactsRepo';
 import type { FollowUpsRepo } from '../db/followUpsRepo';
 import type { LabelsRepo } from '../db/labelsRepo';
 import type { MessagesRepo } from '../db/messagesRepo';
+import type { OooRepo } from '../db/oooRepo';
 import type { OutboxRepo } from '../db/outboxRepo';
 import type { RulesRepo } from '../db/rulesRepo';
 import type { ScheduledSendRepo } from '../db/scheduledSendRepo';
@@ -48,6 +51,7 @@ import {
 } from '../domain/aiAssistant';
 import { deleteFutureMirrorsForRule, reconcileBusyMirrors } from '../domain/busyMirror';
 import { detectConflicts } from '../domain/conflictDetector';
+import { buildDailyBriefingData } from '../domain/dailyBriefing';
 import { planFocusTimeBlocks } from '../domain/focusTime';
 import { findFreeSlots, formatFreeSlotsText } from '../domain/freeSlots';
 import { exportEventsToIcs, parseIcsEvents } from '../domain/icsService';
@@ -76,6 +80,7 @@ export interface IpcDependencies {
   contactsRepo: ContactsRepo;
   tasksRepo: TasksRepo;
   mirrorRepo: BusyMirrorRepo;
+  oooRepo: OooRepo;
   popoutDraftStore: PopoutDraftStore;
   settingsRepo: SettingsRepo;
   credentialStore: CredentialStore;
@@ -565,6 +570,54 @@ export function removeDemoWithMirrorCleanup(
   }
   removeDemoAccounts(deps.accountsRepo);
   return { hasRemoteMutations };
+}
+
+export async function saveOooConfigWithRemoteSync(
+  deps: Pick<
+    IpcDependencies,
+    | 'accountsRepo'
+    | 'messagesRepo'
+    | 'calendarsRepo'
+    | 'settingsRepo'
+    | 'oooRepo'
+    | 'credentialStore'
+    | 'resolveAdapter'
+  >,
+  input: OutOfOfficeInput,
+  nowIso = new Date().toISOString()
+): Promise<OutOfOfficeSaveResult> {
+  const prev = deps.oooRepo.getConfig(input.accountId);
+  let saved = deps.oooRepo.upsertConfig(input, nowIso);
+  const account = deps.accountsRepo.getAccount(input.accountId);
+  if (!account) {
+    return { config: saved, syncedRemote: false };
+  }
+
+  const adapter = deps.resolveAdapter(account);
+  const shouldPushRemote = Boolean(
+    adapter?.setOutOfOffice && (saved.enabled || prev?.remoteSyncedAt)
+  );
+  if (!shouldPushRemote || !adapter?.setOutOfOffice) {
+    return { config: saved, syncedRemote: false };
+  }
+
+  try {
+    const ctx = buildProviderContext(deps, account);
+    const remoteRes = await adapter.setOutOfOffice(ctx, saved);
+    if (remoteRes.syncedRemote) {
+      saved = deps.oooRepo.setRemoteSyncedAt(account.id, nowIso) ?? saved;
+      return { config: saved, syncedRemote: true };
+    }
+    saved = deps.oooRepo.setRemoteSyncedAt(account.id, null) ?? saved;
+    return { config: saved, syncedRemote: false, remoteNote: remoteRes.remoteNote };
+  } catch (err) {
+    saved = deps.oooRepo.setRemoteSyncedAt(account.id, null) ?? saved;
+    return {
+      config: saved,
+      syncedRemote: false,
+      remoteNote: err instanceof Error ? err.message : String(err)
+    };
+  }
 }
 
 export function registerIpcHandlers(deps: IpcDependencies): void {
@@ -1455,6 +1508,28 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     }
     return { created: res.created, updated: res.updated, deleted: res.deleted };
   });
+
+  // Morning Daily Briefing & Out-of-Office Auto-Responders
+  ipcMain.handle(IPC_CHANNELS.BRIEFING_GET, async (_e, options?: { enhanceWithAi?: boolean }) =>
+    buildDailyBriefingData(
+      {
+        accountsRepo: deps.accountsRepo,
+        messagesRepo: deps.messagesRepo,
+        calendarsRepo: deps.calendarsRepo,
+        followUpsRepo: deps.followUpsRepo,
+        tasksRepo: deps.tasksRepo
+      },
+      {
+        aiConfig: getAiConfig(),
+        enhanceWithAi: Boolean(options?.enhanceWithAi)
+      }
+    )
+  );
+
+  ipcMain.handle(IPC_CHANNELS.OOO_LIST, () => deps.oooRepo.listConfigs());
+  ipcMain.handle(IPC_CHANNELS.OOO_SAVE, async (_e, input: OutOfOfficeInput) =>
+    saveOooConfigWithRemoteSync(deps, input)
+  );
 
   ipcMain.handle(IPC_CHANNELS.CALENDAR_EXPORT_ICS, async (_e, calendarId?: string) => {
     const events = deps.calendarsRepo.listAllEvents(calendarId);

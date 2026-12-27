@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import type {
   Attachment,
   OAuthTokens,
+  OutOfOfficeConfig,
   OutboxMutation,
   RsvpStatus,
   SendMailInput
@@ -18,6 +19,7 @@ const GOOGLE_SCOPES = [
   'email',
   'profile',
   'https://www.googleapis.com/auth/gmail.modify',
+  'https://www.googleapis.com/auth/gmail.settings.basic',
   'https://www.googleapis.com/auth/calendar'
 ];
 
@@ -497,6 +499,8 @@ export class GoogleProvider implements ProviderAdapter {
       `To: ${input.to.map((a) => a.email).join(', ')}`,
       input.cc?.length ? `Cc: ${input.cc.map((a) => a.email).join(', ')}` : '',
       inReplyToHeader,
+      input.autoSubmitted ? 'Auto-Submitted: auto-replied' : '',
+      input.autoSubmitted ? 'X-Auto-Response-Suppress: All' : '',
       `Subject: ${input.subject}`,
       'Content-Type: text/html; charset=utf-8',
       '',
@@ -652,5 +656,44 @@ export class GoogleProvider implements ProviderAdapter {
     } else if (mutation.entityType === 'rsvp' && mutation.action === 'rsvp_reply') {
       await this.rsvpInvite(ctx, mutation.payload as Parameters<GoogleProvider['rsvpInvite']>[1]);
     }
+  }
+
+  async setOutOfOffice(
+    ctx: ProviderContext,
+    config: OutOfOfficeConfig
+  ): Promise<{ syncedRemote: boolean; remoteNote?: string }> {
+    const token = await this.ensureAccessToken(ctx);
+    const res = await this.fetchImpl(
+      'https://gmail.googleapis.com/gmail/v1/users/me/settings/vacation',
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          enableAutoReply: config.enabled,
+          responseSubject: config.subject,
+          responseBodyPlainText: config.bodyText,
+          restrictToDomain: config.internalOnly,
+          startTime: String(new Date(config.startAt).getTime()),
+          endTime: String(new Date(config.endAt).getTime())
+        })
+      }
+    );
+    if (res.status === 403) {
+      return {
+        syncedRemote: false,
+        remoteNote:
+          'Re-authenticate Google account to enable server-side OOO sync; local desktop OOO is active.'
+      };
+    }
+    if (!res.ok) {
+      return {
+        syncedRemote: false,
+        remoteNote: `Gmail vacation sync returned HTTP ${res.status}; local desktop OOO is active.`
+      };
+    }
+    return { syncedRemote: true };
   }
 }

@@ -5,6 +5,7 @@ import type {
   Attachment,
   CalendarEvent,
   ConnectionTestResult,
+  OutOfOfficeConfig,
   OutboxMutation,
   RsvpStatus,
   SaveEventInput,
@@ -77,5 +78,9 @@ export interface ProviderAdapter {
   ): Promise<Buffer | null>;
   startIdleWatcher?(ctx: ProviderContext, onNewMail: () => void): () => void;
   applyOutboxMutation?(mutation: OutboxMutation, ctx: ProviderContext): Promise<void>;
+  setOutOfOffice?(
+    ctx: ProviderContext,
+    config: OutOfOfficeConfig
+  ): Promise<{ syncedRemote: boolean; remoteNote?: string }>;
   testConnection?(input: AccountInput): Promise<ConnectionTestResult>;
 }

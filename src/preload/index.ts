@@ -124,6 +124,10 @@ const api: MeridianApi = {
   deleteMirrorRule: (ruleId) => ipcRenderer.invoke(IPC_CHANNELS.MIRROR_RULES_DELETE, ruleId),
   syncBusyMirrors: () => ipcRenderer.invoke(IPC_CHANNELS.MIRROR_SYNC_NOW),
 
+  getDailyBriefing: (options) => ipcRenderer.invoke(IPC_CHANNELS.BRIEFING_GET, options),
+  listOooConfigs: () => ipcRenderer.invoke(IPC_CHANNELS.OOO_LIST),
+  saveOooConfig: (input) => ipcRenderer.invoke(IPC_CHANNELS.OOO_SAVE, input),
+
   summarizeThread: (threadId) => ipcRenderer.invoke(IPC_CHANNELS.AI_SUMMARIZE_THREAD, threadId),
   draftReply: (threadId, tone) => ipcRenderer.invoke(IPC_CHANNELS.AI_DRAFT_REPLY, threadId, tone),
   generateMeetingBrief: (eventTitle, attendeeEmails) =>

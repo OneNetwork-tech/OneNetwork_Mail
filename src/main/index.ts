@@ -17,6 +17,7 @@ import { FollowUpsRepo } from './db/followUpsRepo';
 import { LabelsRepo } from './db/labelsRepo';
 import { ContactsRepo } from './db/contactsRepo';
 import { TasksRepo } from './db/tasksRepo';
+import { OooRepo } from './db/oooRepo';
 import { SettingsRepo } from './db/settingsRepo';
 import { PopoutDraftStore } from './ipc/popoutStore';
 import { CredentialStore } from './security/credentialStore';
@@ -190,6 +191,7 @@ if (!gotSingleInstanceLock) {
     const contactsRepo = new ContactsRepo(db);
     const tasksRepo = new TasksRepo(db);
     const mirrorRepo = new BusyMirrorRepo(db);
+    const oooRepo = new OooRepo(db);
     const popoutDraftStore = new PopoutDraftStore();
     const settingsRepo = new SettingsRepo(db, credentialStore);
 
@@ -242,6 +244,8 @@ if (!gotSingleInstanceLock) {
       calendarsRepo,
       outboxRepo,
       rulesRepo,
+      labelsRepo,
+      oooRepo,
       scheduledSendRepo,
       followUpsRepo,
       mirrorRepo,
@@ -256,6 +260,20 @@ if (!gotSingleInstanceLock) {
             calendarsRepo,
             settingsRepo,
             followUpsRepo,
+            credentialStore,
+            resolveAdapter,
+            notifyMailUpdated: () => broadcast(IPC_EVENTS.MAIL_UPDATED)
+          },
+          payload
+        );
+      },
+      onSendOooReply: async (payload) => {
+        await dispatchSendMail(
+          {
+            accountsRepo,
+            messagesRepo,
+            calendarsRepo,
+            settingsRepo,
             credentialStore,
             resolveAdapter,
             notifyMailUpdated: () => broadcast(IPC_EVENTS.MAIL_UPDATED)
@@ -299,6 +317,7 @@ if (!gotSingleInstanceLock) {
       contactsRepo,
       tasksRepo,
       mirrorRepo,
+      oooRepo,
       popoutDraftStore,
       settingsRepo,
       credentialStore,
