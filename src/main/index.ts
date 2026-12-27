@@ -2,7 +2,7 @@ import { app, BrowserWindow, Notification, shell } from 'electron';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { IPC_EVENTS } from '../shared/ipc';
-import type { Account } from '../shared/types';
+import type { Account, PopoutRequest } from '../shared/types';
 import { openDatabase } from './db/database';
 import { runMigrations } from './db/migrations';
 import { AccountsRepo } from './db/accountsRepo';
@@ -11,7 +11,12 @@ import { CalendarsRepo } from './db/calendarsRepo';
 import { OutboxRepo } from './db/outboxRepo';
 import { RulesRepo } from './db/rulesRepo';
 import { ScheduledSendRepo } from './db/scheduledSendRepo';
+import { SignaturesTemplatesRepo } from './db/signaturesTemplatesRepo';
+import { FollowUpsRepo } from './db/followUpsRepo';
+import { LabelsRepo } from './db/labelsRepo';
+import { ContactsRepo } from './db/contactsRepo';
 import { SettingsRepo } from './db/settingsRepo';
+import { PopoutDraftStore } from './ipc/popoutStore';
 import { CredentialStore } from './security/credentialStore';
 import { seedDemoWorkspace } from './providers/demoProvider';
 import { ImapSmtpProvider } from './providers/imapSmtpProvider';
@@ -26,6 +31,7 @@ import { createAppTray } from './tray';
 app.setAppUserModelId('com.meridian.desktop');
 
 let mainWindow: BrowserWindow | null = null;
+const popoutWindows = new Set<BrowserWindow>();
 let isQuitting = false;
 let closeToTrayEnabled = true;
 let cleanupResources: (() => void) | null = null;
@@ -34,6 +40,75 @@ function broadcast(channel: string, payload?: unknown): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, payload);
   }
+  for (const pop of popoutWindows) {
+    if (!pop.isDestroyed()) {
+      pop.webContents.send(channel, payload);
+    }
+  }
+}
+
+function attachWindowSecurity(win: BrowserWindow): void {
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://') || url.startsWith('http://')) {
+      void shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  // Block external top-level navigation inside the Electron shell
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    const devOrigin = process.env['ELECTRON_RENDERER_URL'];
+    const isAllowedLocal =
+      targetUrl.startsWith('file://') || (devOrigin ? targetUrl.startsWith(devOrigin) : false);
+    if (!isAllowedLocal) {
+      event.preventDefault();
+      if (targetUrl.startsWith('https://') || targetUrl.startsWith('http://')) {
+        void shell.openExternal(targetUrl);
+      }
+    }
+  });
+}
+
+function loadRendererWithHash(win: BrowserWindow, hash?: string): void {
+  const rendererUrl = process.env['ELECTRON_RENDERER_URL'];
+  if (rendererUrl) {
+    const target = hash ? `${rendererUrl.replace(/#.*$/, '')}${hash}` : rendererUrl;
+    void win.loadURL(target);
+  } else {
+    void win.loadFile(join(__dirname, '../renderer/index.html'), hash ? { hash } : undefined);
+  }
+}
+
+function createPopoutWindow(routeHash: string, title: string, width = 820, height = 700): BrowserWindow {
+  const iconPath = resolveAppIconPath();
+  const win = new BrowserWindow({
+    width,
+    height,
+    minWidth: 560,
+    minHeight: 460,
+    show: false,
+    frame: false,
+    title,
+    backgroundColor: '#090d16',
+    icon: iconPath,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: true
+    }
+  });
+
+  popoutWindows.add(win);
+  win.on('ready-to-show', () => win.show());
+  win.on('closed', () => {
+    popoutWindows.delete(win);
+  });
+
+  attachWindowSecurity(win);
+  loadRendererWithHash(win, routeHash);
+  return win;
 }
 
 function resolveAppIconPath(): string | undefined {
@@ -77,32 +152,8 @@ function createMainWindow(): BrowserWindow {
     }
   });
 
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://') || url.startsWith('http://')) {
-      void shell.openExternal(url);
-    }
-    return { action: 'deny' };
-  });
-
-  // Block external top-level navigation inside the Electron shell
-  win.webContents.on('will-navigate', (event, targetUrl) => {
-    const devOrigin = process.env['ELECTRON_RENDERER_URL'];
-    const isAllowedLocal =
-      targetUrl.startsWith('file://') || (devOrigin ? targetUrl.startsWith(devOrigin) : false);
-    if (!isAllowedLocal) {
-      event.preventDefault();
-      if (targetUrl.startsWith('https://') || targetUrl.startsWith('http://')) {
-        void shell.openExternal(targetUrl);
-      }
-    }
-  });
-
-  const rendererUrl = process.env['ELECTRON_RENDERER_URL'];
-  if (rendererUrl) {
-    void win.loadURL(rendererUrl);
-  } else {
-    void win.loadFile(join(__dirname, '../renderer/index.html'));
-  }
+  attachWindowSecurity(win);
+  loadRendererWithHash(win);
 
   return win;
 }
@@ -131,6 +182,11 @@ if (!gotSingleInstanceLock) {
     const outboxRepo = new OutboxRepo(db);
     const rulesRepo = new RulesRepo(db);
     const scheduledSendRepo = new ScheduledSendRepo(db);
+    const signaturesTemplatesRepo = new SignaturesTemplatesRepo(db);
+    const followUpsRepo = new FollowUpsRepo(db);
+    const labelsRepo = new LabelsRepo(db);
+    const contactsRepo = new ContactsRepo(db);
+    const popoutDraftStore = new PopoutDraftStore();
     const settingsRepo = new SettingsRepo(db, credentialStore);
 
     closeToTrayEnabled = settingsRepo.getSettings().closeToTray;
@@ -183,6 +239,7 @@ if (!gotSingleInstanceLock) {
       outboxRepo,
       rulesRepo,
       scheduledSendRepo,
+      followUpsRepo,
       settingsRepo,
       credentialStore,
       resolveAdapter,
@@ -193,6 +250,7 @@ if (!gotSingleInstanceLock) {
             messagesRepo,
             calendarsRepo,
             settingsRepo,
+            followUpsRepo,
             credentialStore,
             resolveAdapter,
             notifyMailUpdated: () => broadcast(IPC_EVENTS.MAIL_UPDATED)
@@ -230,6 +288,11 @@ if (!gotSingleInstanceLock) {
       outboxRepo,
       rulesRepo,
       scheduledSendRepo,
+      signaturesTemplatesRepo,
+      followUpsRepo,
+      labelsRepo,
+      contactsRepo,
+      popoutDraftStore,
       settingsRepo,
       credentialStore,
       syncManager,
@@ -239,6 +302,24 @@ if (!gotSingleInstanceLock) {
       microsoftProvider,
       resolveAdapter,
       getWindow: () => mainWindow,
+      openPopoutWindow: (request: PopoutRequest) => {
+        if (request.kind === 'composer') {
+          const token = popoutDraftStore.put(request.draft ?? {});
+          createPopoutWindow(`#popout/composer/${encodeURIComponent(token)}`, 'Compose — Meridian', 780, 680);
+        } else {
+          createPopoutWindow(
+            `#popout/thread/${encodeURIComponent(request.threadId)}`,
+            'Message — Meridian',
+            860,
+            720
+          );
+        }
+      },
+      notifyUndoSendQueued: (ev) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send(IPC_EVENTS.UNDO_SEND_QUEUED, ev);
+        }
+      },
       onSettingsChanged: ({ closeToTray, startWithWindows }) => {
         closeToTrayEnabled = closeToTray;
         if (startWithWindows !== undefined && process.platform === 'win32') {
@@ -276,6 +357,10 @@ if (!gotSingleInstanceLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    for (const pop of popoutWindows) {
+      if (!pop.isDestroyed()) pop.destroy();
+    }
+    popoutWindows.clear();
     cleanupResources?.();
   });
 

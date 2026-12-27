@@ -51,7 +51,10 @@ export interface ProviderAdapter {
   syncMail?(ctx: ProviderContext): Promise<SyncResult>;
   loadOlderMail?(ctx: ProviderContext, folderId: string): Promise<SyncResult>;
   syncCalendar?(ctx: ProviderContext): Promise<SyncResult>;
-  sendMail?(ctx: ProviderContext, input: SendMailInput): Promise<{ remoteId?: string }>;
+  sendMail?(
+    ctx: ProviderContext,
+    input: SendMailInput
+  ): Promise<{ remoteId?: string; threadId?: string; messageIdHeader?: string }>;
   rsvpInvite?(
     ctx: ProviderContext,
     payload: {

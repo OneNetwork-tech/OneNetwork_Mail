@@ -20,14 +20,24 @@ const api: MeridianApi = {
   getThread: (threadId, options) => ipcRenderer.invoke(IPC_CHANNELS.MAIL_GET_THREAD, threadId, options),
   updateThreadFlags: (threadId, patch) =>
     ipcRenderer.invoke(IPC_CHANNELS.MAIL_UPDATE_FLAGS, threadId, patch),
+  bulkUpdateThreadFlags: (threadIds, patch) =>
+    ipcRenderer.invoke(IPC_CHANNELS.MAIL_BULK_UPDATE_FLAGS, threadIds, patch),
   snoozeThread: (threadId, untilIso) =>
     ipcRenderer.invoke(IPC_CHANNELS.MAIL_SNOOZE, threadId, untilIso),
   sendMail: (input) => ipcRenderer.invoke(IPC_CHANNELS.MAIL_SEND, input),
-  scheduleSend: (input, sendAtIso) =>
-    ipcRenderer.invoke(IPC_CHANNELS.MAIL_SCHEDULE_SEND, input, sendAtIso),
+  scheduleSend: (input, sendAtIso, opts) =>
+    ipcRenderer.invoke(IPC_CHANNELS.MAIL_SCHEDULE_SEND, input, sendAtIso, opts),
   cancelScheduledSend: (scheduledId) =>
     ipcRenderer.invoke(IPC_CHANNELS.MAIL_CANCEL_SCHEDULED, scheduledId),
   listScheduledSends: () => ipcRenderer.invoke(IPC_CHANNELS.MAIL_LIST_SCHEDULED),
+  rescheduleScheduledSend: (scheduledId, newSendAtIso) =>
+    ipcRenderer.invoke(IPC_CHANNELS.MAIL_RESCHEDULE_SEND, scheduledId, newSendAtIso),
+  sendScheduledNow: (scheduledId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.MAIL_SEND_SCHEDULED_NOW, scheduledId),
+  listOutboxMutations: () => ipcRenderer.invoke(IPC_CHANNELS.OUTBOX_LIST),
+  retryOutboxMutation: (mutationId) => ipcRenderer.invoke(IPC_CHANNELS.OUTBOX_RETRY, mutationId),
+  discardOutboxMutation: (mutationId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.OUTBOX_DISCARD, mutationId),
   unsubscribeMessage: (messageId) => ipcRenderer.invoke(IPC_CHANNELS.MAIL_UNSUBSCRIBE, messageId),
   saveDraft: (input) => ipcRenderer.invoke(IPC_CHANNELS.MAIL_SAVE_DRAFT, input),
   deleteDraft: (draftId) => ipcRenderer.invoke(IPC_CHANNELS.MAIL_DELETE_DRAFT, draftId),
@@ -42,6 +52,34 @@ const api: MeridianApi = {
   revealAttachment: (attachmentId) =>
     ipcRenderer.invoke(IPC_CHANNELS.MAIL_REVEAL_ATTACHMENT, attachmentId),
   pickAttachments: () => ipcRenderer.invoke(IPC_CHANNELS.MAIL_PICK_ATTACHMENTS),
+
+  listSignatures: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.SIGNATURES_LIST, accountId),
+  saveSignature: (input) => ipcRenderer.invoke(IPC_CHANNELS.SIGNATURES_SAVE, input),
+  deleteSignature: (signatureId) => ipcRenderer.invoke(IPC_CHANNELS.SIGNATURES_DELETE, signatureId),
+  listTemplates: () => ipcRenderer.invoke(IPC_CHANNELS.TEMPLATES_LIST),
+  saveTemplate: (input) => ipcRenderer.invoke(IPC_CHANNELS.TEMPLATES_SAVE, input),
+  deleteTemplate: (templateId) => ipcRenderer.invoke(IPC_CHANNELS.TEMPLATES_DELETE, templateId),
+
+  listFollowUps: (status) => ipcRenderer.invoke(IPC_CHANNELS.FOLLOWUPS_LIST, status),
+  dismissFollowUp: (followUpId) => ipcRenderer.invoke(IPC_CHANNELS.FOLLOWUPS_DISMISS, followUpId),
+  snoozeFollowUp: (followUpId, newRemindAtIso) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FOLLOWUPS_SNOOZE, followUpId, newRemindAtIso),
+
+  listLabels: () => ipcRenderer.invoke(IPC_CHANNELS.LABELS_LIST),
+  saveLabel: (input) => ipcRenderer.invoke(IPC_CHANNELS.LABELS_SAVE, input),
+  deleteLabel: (labelId) => ipcRenderer.invoke(IPC_CHANNELS.LABELS_DELETE, labelId),
+  setThreadLabels: (threadId, labelIds) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LABELS_SET_THREAD, threadId, labelIds),
+  addLabelToThreads: (threadIds, labelId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LABELS_ADD_THREADS, threadIds, labelId),
+  removeLabelFromThreads: (threadIds, labelId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LABELS_REMOVE_THREADS, threadIds, labelId),
+
+  listPeople: (query) => ipcRenderer.invoke(IPC_CHANNELS.CONTACTS_LIST_PEOPLE, query),
+  saveContact: (input) => ipcRenderer.invoke(IPC_CHANNELS.CONTACTS_SAVE, input),
+  deleteContact: (contactId) => ipcRenderer.invoke(IPC_CHANNELS.CONTACTS_DELETE, contactId),
+  toggleVip: (email, isVip, fallbackName) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CONTACTS_TOGGLE_VIP, email, isVip, fallbackName),
 
   listRules: () => ipcRenderer.invoke(IPC_CHANNELS.RULES_LIST),
   saveRule: (input) => ipcRenderer.invoke(IPC_CHANNELS.RULES_SAVE, input),
@@ -80,6 +118,8 @@ const api: MeridianApi = {
   windowToggleMaximize: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE),
   windowClose: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_CLOSE),
   windowIsMaximized: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_IS_MAXIMIZED),
+  openPopout: (request) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_OPEN_POPOUT, request),
+  consumePopoutDraft: (token) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_CONSUME_POPOUT_DRAFT, token),
 
   unifiedSearch: (query, filters) => ipcRenderer.invoke(IPC_CHANNELS.SEARCH_UNIFIED, query, filters),
   listSenders: (query) => ipcRenderer.invoke(IPC_CHANNELS.SENDERS_LIST, query),
@@ -98,7 +138,8 @@ const api: MeridianApi = {
   onSyncConflict: (cb) => subscribe(IPC_EVENTS.SYNC_CONFLICT, cb),
   onMailUpdated: (cb) => subscribe(IPC_EVENTS.MAIL_UPDATED, () => cb()),
   onCalendarUpdated: (cb) => subscribe(IPC_EVENTS.CALENDAR_UPDATED, () => cb()),
-  onTrayAction: (cb) => subscribe(IPC_EVENTS.TRAY_ACTION, cb)
+  onTrayAction: (cb) => subscribe(IPC_EVENTS.TRAY_ACTION, cb),
+  onUndoSendQueued: (cb) => subscribe(IPC_EVENTS.UNDO_SEND_QUEUED, cb)
 };
 
 contextBridge.exposeInMainWorld('meridian', api);

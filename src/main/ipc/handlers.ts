@@ -1,27 +1,39 @@
 import { randomUUID } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { basename, join } from 'path';
-import { app, type BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { IPC_CHANNELS, type MessageFlagPatch } from '../../shared/ipc';
 import type {
   Account,
   AccountInput,
+  ContactInput,
+  EmailSignatureInput,
+  EmailTemplateInput,
+  FollowUpStatus,
+  LabelInput,
   MailRuleInput,
+  PopoutRequest,
   RsvpStatus,
   SanitizedMessage,
   SaveDraftInput,
   SaveEventInput,
   SendMailInput,
   ThreadListQuery,
+  UndoSendQueuedEvent,
   UpdateSettingsInput
 } from '../../shared/types';
 import { type AccountsRepo, redactAccountForIpc } from '../db/accountsRepo';
 import type { CalendarsRepo } from '../db/calendarsRepo';
+import type { ContactsRepo } from '../db/contactsRepo';
+import type { FollowUpsRepo } from '../db/followUpsRepo';
+import type { LabelsRepo } from '../db/labelsRepo';
 import type { MessagesRepo } from '../db/messagesRepo';
 import type { OutboxRepo } from '../db/outboxRepo';
 import type { RulesRepo } from '../db/rulesRepo';
 import type { ScheduledSendRepo } from '../db/scheduledSendRepo';
 import type { SettingsRepo } from '../db/settingsRepo';
+import type { SignaturesTemplatesRepo } from '../db/signaturesTemplatesRepo';
+import type { PopoutDraftStore } from './popoutStore';
 import {
   draftReplyAssistant,
   generateMeetingBrief,
@@ -50,6 +62,11 @@ export interface IpcDependencies {
   outboxRepo: OutboxRepo;
   rulesRepo: RulesRepo;
   scheduledSendRepo: ScheduledSendRepo;
+  signaturesTemplatesRepo: SignaturesTemplatesRepo;
+  followUpsRepo: FollowUpsRepo;
+  labelsRepo: LabelsRepo;
+  contactsRepo: ContactsRepo;
+  popoutDraftStore: PopoutDraftStore;
   settingsRepo: SettingsRepo;
   credentialStore: CredentialStore;
   syncManager: SyncManager;
@@ -59,6 +76,8 @@ export interface IpcDependencies {
   microsoftProvider: MicrosoftProvider;
   resolveAdapter: (account: Account) => ProviderAdapter | null;
   getWindow: () => BrowserWindow | null;
+  openPopoutWindow: (request: PopoutRequest) => void;
+  notifyUndoSendQueued: (event: UndoSendQueuedEvent) => void;
   onSettingsChanged: (opts: { closeToTray: boolean; startWithWindows?: boolean }) => void;
   notifyMailUpdated: () => void;
   notifyCalendarUpdated: () => void;
@@ -89,6 +108,36 @@ export function buildProviderContext(
   return ctx;
 }
 
+export function applyBulkFlagUpdate(
+  deps: Pick<IpcDependencies, 'accountsRepo' | 'messagesRepo' | 'outboxRepo'>,
+  threadIds: string[],
+  patch: MessageFlagPatch
+): { affected: number; hasRemoteMutations: boolean } {
+  const updated = deps.messagesRepo.bulkUpdateThreadFlags(threadIds, patch);
+  const touchedAccounts = new Set<string>();
+  let hasRemoteMutations = false;
+
+  for (const item of updated) {
+    touchedAccounts.add(item.accountId);
+    const acc = deps.accountsRepo.getAccount(item.accountId);
+    if (acc && acc.providerType !== 'demo') {
+      deps.outboxRepo.enqueue({
+        accountId: acc.id,
+        entityType: 'mail',
+        action: 'flag_update',
+        payload: { threadId: item.threadId, ...patch }
+      });
+      hasRemoteMutations = true;
+    }
+  }
+
+  for (const accId of touchedAccounts) {
+    deps.accountsRepo.recalculateFolderCounts(accId);
+  }
+
+  return { affected: updated.length, hasRemoteMutations };
+}
+
 export async function dispatchSendMail(
   deps: Pick<
     IpcDependencies,
@@ -99,7 +148,7 @@ export async function dispatchSendMail(
     | 'credentialStore'
     | 'resolveAdapter'
     | 'notifyMailUpdated'
-  >,
+  > & { followUpsRepo?: FollowUpsRepo },
   input: SendMailInput
 ): Promise<{ messageId: string }> {
   const account = deps.accountsRepo.getAccount(input.accountId);
@@ -118,11 +167,12 @@ export async function dispatchSendMail(
       syncCursor: null
     });
 
+  let sendResult: { remoteId?: string; threadId?: string; messageIdHeader?: string } | undefined;
   if (account.providerType !== 'demo') {
     const adapter = deps.resolveAdapter(account);
     if (adapter?.sendMail) {
       const ctx = buildProviderContext(deps, account);
-      await adapter.sendMail(ctx, input);
+      sendResult = await adapter.sendMail(ctx, input);
     }
   }
 
@@ -132,14 +182,18 @@ export async function dispatchSendMail(
 
   const messageId = randomUUID();
   const now = new Date().toISOString();
+  const finalThreadId = sendResult?.threadId || input.inReplyToThreadId || `thread-${messageId}`;
+  const finalMsgIdHeader = sendResult?.messageIdHeader || `<${messageId}@meridian.local>`;
+  const finalSubject = input.subject || '(No Subject)';
+
   deps.messagesRepo.upsertMessage({
     id: messageId,
     accountId: account.id,
     folderId: sentFolder.id,
-    remoteUid: null,
-    messageIdHeader: `<${messageId}@meridian.local>`,
-    threadId: input.inReplyToThreadId ?? `thread-${messageId}`,
-    subject: input.subject || '(No Subject)',
+    remoteUid: sendResult?.remoteId ?? null,
+    messageIdHeader: finalMsgIdHeader,
+    threadId: finalThreadId,
+    subject: finalSubject,
     fromName: account.name,
     fromEmail: account.email,
     to: input.to,
@@ -162,6 +216,18 @@ export async function dispatchSendMail(
     icsRsvpStatus: null,
     createdAt: now
   });
+
+  if (input.followUpRemindAt && deps.followUpsRepo) {
+    deps.followUpsRepo.createFollowUp({
+      accountId: account.id,
+      threadId: finalThreadId,
+      messageId,
+      subject: finalSubject,
+      recipientEmail: input.to[0]?.email ?? '',
+      remindAt: input.followUpRemindAt,
+      createdAt: now
+    });
+  }
 
   deps.accountsRepo.recalculateFolderCounts(account.id);
   deps.notifyMailUpdated();
@@ -395,6 +461,18 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     }
   );
 
+  ipcMain.handle(
+    IPC_CHANNELS.MAIL_BULK_UPDATE_FLAGS,
+    (_e, threadIds: string[], patch: MessageFlagPatch) => {
+      const res = applyBulkFlagUpdate(deps, threadIds, patch);
+      if (res.hasRemoteMutations) {
+        void deps.syncManager.processOutbox();
+      }
+      deps.notifyMailUpdated();
+      return { affected: res.affected };
+    }
+  );
+
   ipcMain.handle(IPC_CHANNELS.MAIL_SNOOZE, (_e, threadId: string, untilIso: string | null) => {
     deps.messagesRepo.snoozeThread(threadId, untilIso);
     deps.accountsRepo.recalculateFolderCounts();
@@ -407,19 +485,140 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
 
   ipcMain.handle(
     IPC_CHANNELS.MAIL_SCHEDULE_SEND,
-    (_e, input: SendMailInput, sendAtIso: string) =>
-      deps.scheduledSendRepo.enqueue({
+    (_e, input: SendMailInput, sendAtIso: string, opts?: { isUndoGrace?: boolean }) => {
+      const queued = deps.scheduledSendRepo.enqueue({
         accountId: input.accountId,
         sendAt: sendAtIso,
         payload: input
-      })
+      });
+      if (opts?.isUndoGrace) {
+        deps.notifyUndoSendQueued({
+          id: queued.id,
+          subject: input.subject || '(No Subject)',
+          sendAt: sendAtIso,
+          payload: input
+        });
+      }
+      deps.notifyMailUpdated();
+      return queued;
+    }
   );
 
-  ipcMain.handle(IPC_CHANNELS.MAIL_CANCEL_SCHEDULED, (_e, scheduledId: string) => ({
-    cancelled: deps.scheduledSendRepo.cancel(scheduledId)
-  }));
+  ipcMain.handle(IPC_CHANNELS.MAIL_CANCEL_SCHEDULED, (_e, scheduledId: string) => {
+    const cancelled = deps.scheduledSendRepo.cancel(scheduledId);
+    if (cancelled) deps.notifyMailUpdated();
+    return { cancelled };
+  });
 
-  ipcMain.handle(IPC_CHANNELS.MAIL_LIST_SCHEDULED, () => deps.scheduledSendRepo.listPending());
+  ipcMain.handle(IPC_CHANNELS.MAIL_LIST_SCHEDULED, () => deps.scheduledSendRepo.listAllVisible());
+
+  ipcMain.handle(
+    IPC_CHANNELS.MAIL_RESCHEDULE_SEND,
+    (_e, scheduledId: string, newSendAtIso: string) => {
+      const updated = deps.scheduledSendRepo.reschedule(scheduledId, newSendAtIso);
+      if (updated) deps.notifyMailUpdated();
+      return { updated };
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.MAIL_SEND_SCHEDULED_NOW, async (_e, scheduledId: string) => {
+    const nowIso = new Date().toISOString();
+    const updated = deps.scheduledSendRepo.reschedule(scheduledId, nowIso);
+    if (!updated) return { sent: false };
+    const count = await deps.syncManager.processScheduledSends(nowIso);
+    deps.notifyMailUpdated();
+    return { sent: count > 0 };
+  });
+
+  ipcMain.handle(IPC_CHANNELS.OUTBOX_LIST, () => deps.outboxRepo.listAll());
+
+  ipcMain.handle(IPC_CHANNELS.OUTBOX_RETRY, async (_e, mutationId: string) => {
+    deps.outboxRepo.retryNow(mutationId);
+    await deps.syncManager.processOutbox();
+    deps.notifyMailUpdated();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.OUTBOX_DISCARD, (_e, mutationId: string) => {
+    deps.outboxRepo.deleteMutation(mutationId);
+    deps.notifyMailUpdated();
+  });
+
+  // Signatures & Slash Templates
+  ipcMain.handle(IPC_CHANNELS.SIGNATURES_LIST, (_e, accountId?: string) =>
+    deps.signaturesTemplatesRepo.listSignatures(accountId)
+  );
+  ipcMain.handle(IPC_CHANNELS.SIGNATURES_SAVE, (_e, input: EmailSignatureInput) =>
+    deps.signaturesTemplatesRepo.upsertSignature(input)
+  );
+  ipcMain.handle(IPC_CHANNELS.SIGNATURES_DELETE, (_e, signatureId: string) =>
+    deps.signaturesTemplatesRepo.deleteSignature(signatureId)
+  );
+  ipcMain.handle(IPC_CHANNELS.TEMPLATES_LIST, () => deps.signaturesTemplatesRepo.listTemplates());
+  ipcMain.handle(IPC_CHANNELS.TEMPLATES_SAVE, (_e, input: EmailTemplateInput) =>
+    deps.signaturesTemplatesRepo.upsertTemplate(input)
+  );
+  ipcMain.handle(IPC_CHANNELS.TEMPLATES_DELETE, (_e, templateId: string) =>
+    deps.signaturesTemplatesRepo.deleteTemplate(templateId)
+  );
+
+  // Follow-Ups
+  ipcMain.handle(IPC_CHANNELS.FOLLOWUPS_LIST, (_e, status?: FollowUpStatus) =>
+    deps.followUpsRepo.listFollowUps(status)
+  );
+  ipcMain.handle(IPC_CHANNELS.FOLLOWUPS_DISMISS, (_e, followUpId: string) => {
+    deps.followUpsRepo.dismissFollowUp(followUpId);
+    deps.notifyMailUpdated();
+  });
+  ipcMain.handle(IPC_CHANNELS.FOLLOWUPS_SNOOZE, (_e, followUpId: string, newRemindAtIso: string) => {
+    deps.followUpsRepo.snoozeFollowUp(followUpId, newRemindAtIso);
+    deps.notifyMailUpdated();
+  });
+
+  // Labels
+  ipcMain.handle(IPC_CHANNELS.LABELS_LIST, () => deps.labelsRepo.listLabels());
+  ipcMain.handle(IPC_CHANNELS.LABELS_SAVE, (_e, input: LabelInput) => {
+    const saved = deps.labelsRepo.upsertLabel(input);
+    deps.notifyMailUpdated();
+    return saved;
+  });
+  ipcMain.handle(IPC_CHANNELS.LABELS_DELETE, (_e, labelId: string) => {
+    deps.labelsRepo.deleteLabel(labelId);
+    deps.notifyMailUpdated();
+  });
+  ipcMain.handle(IPC_CHANNELS.LABELS_SET_THREAD, (_e, threadId: string, labelIds: string[]) => {
+    deps.labelsRepo.setThreadLabels(threadId, labelIds);
+    deps.notifyMailUpdated();
+  });
+  ipcMain.handle(IPC_CHANNELS.LABELS_ADD_THREADS, (_e, threadIds: string[], labelId: string) => {
+    deps.labelsRepo.addLabelToThreads(threadIds, labelId);
+    deps.notifyMailUpdated();
+  });
+  ipcMain.handle(IPC_CHANNELS.LABELS_REMOVE_THREADS, (_e, threadIds: string[], labelId: string) => {
+    deps.labelsRepo.removeLabelFromThreads(threadIds, labelId);
+    deps.notifyMailUpdated();
+  });
+
+  // Contacts & VIP People
+  ipcMain.handle(IPC_CHANNELS.CONTACTS_LIST_PEOPLE, (_e, query?: string) =>
+    deps.messagesRepo.listPeople(query)
+  );
+  ipcMain.handle(IPC_CHANNELS.CONTACTS_SAVE, (_e, input: ContactInput) => {
+    const saved = deps.contactsRepo.upsertContact(input);
+    deps.notifyMailUpdated();
+    return saved;
+  });
+  ipcMain.handle(IPC_CHANNELS.CONTACTS_DELETE, (_e, contactId: string) => {
+    deps.contactsRepo.deleteContact(contactId);
+    deps.notifyMailUpdated();
+  });
+  ipcMain.handle(
+    IPC_CHANNELS.CONTACTS_TOGGLE_VIP,
+    (_e, email: string, isVip: boolean, fallbackName?: string) => {
+      const saved = deps.contactsRepo.toggleVip(email, isVip, fallbackName);
+      deps.notifyMailUpdated();
+      return saved;
+    }
+  );
 
   ipcMain.handle(IPC_CHANNELS.MAIL_UNSUBSCRIBE, async (_e, messageId: string) => {
     const msg = deps.messagesRepo.getMessage(messageId);
@@ -872,12 +1071,13 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     }
   );
 
-  // Frameless Window Controls
-  ipcMain.handle(IPC_CHANNELS.WINDOW_MINIMIZE, () => {
-    deps.getWindow()?.minimize();
+  // Frameless Window Controls (target caller window so pop-outs close/minimize independently)
+  ipcMain.handle(IPC_CHANNELS.WINDOW_MINIMIZE, (event) => {
+    const target = BrowserWindow.fromWebContents(event.sender) ?? deps.getWindow();
+    target?.minimize();
   });
-  ipcMain.handle(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE, () => {
-    const win = deps.getWindow();
+  ipcMain.handle(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE, (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) ?? deps.getWindow();
     if (!win) return false;
     if (win.isMaximized()) {
       win.unmaximize();
@@ -886,10 +1086,20 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     win.maximize();
     return true;
   });
-  ipcMain.handle(IPC_CHANNELS.WINDOW_CLOSE, () => {
-    deps.getWindow()?.close();
+  ipcMain.handle(IPC_CHANNELS.WINDOW_CLOSE, (event) => {
+    const target = BrowserWindow.fromWebContents(event.sender) ?? deps.getWindow();
+    target?.close();
   });
-  ipcMain.handle(IPC_CHANNELS.WINDOW_IS_MAXIMIZED, () => Boolean(deps.getWindow()?.isMaximized()));
+  ipcMain.handle(IPC_CHANNELS.WINDOW_IS_MAXIMIZED, (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) ?? deps.getWindow();
+    return Boolean(win?.isMaximized());
+  });
+  ipcMain.handle(IPC_CHANNELS.WINDOW_OPEN_POPOUT, (_e, request: PopoutRequest) => {
+    deps.openPopoutWindow(request);
+  });
+  ipcMain.handle(IPC_CHANNELS.WINDOW_CONSUME_POPOUT_DRAFT, (_e, token: string) =>
+    deps.popoutDraftStore.consume(token)
+  );
 
   ipcMain.handle(
     IPC_CHANNELS.SEARCH_UNIFIED,

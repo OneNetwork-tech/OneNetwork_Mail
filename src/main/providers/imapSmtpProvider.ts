@@ -424,11 +424,28 @@ export class ImapSmtpProvider implements ProviderAdapter {
     };
   }
 
-  async sendMail(ctx: ProviderContext, input: SendMailInput): Promise<{ remoteId?: string }> {
+  async sendMail(
+    ctx: ProviderContext,
+    input: SendMailInput
+  ): Promise<{ remoteId?: string; threadId?: string; messageIdHeader?: string }> {
     const smtp = ctx.account.config.smtp;
     const pass = ctx.secrets.smtpPassword || ctx.secrets.imapPassword;
     if (!smtp || !pass) {
       throw new Error('SMTP server configuration or password is missing.');
+    }
+
+    const generatedMessageId = `<${randomUUID()}@meridian.local>`;
+    let inReplyTo: string | undefined;
+    let references: string[] | undefined;
+    if (input.inReplyToThreadId) {
+      const threadMsgs = ctx.messagesRepo.getThreadMessages(input.inReplyToThreadId);
+      const refIds = threadMsgs
+        .map((m) => m.messageIdHeader)
+        .filter((h): h is string => Boolean(h));
+      if (refIds.length > 0) {
+        inReplyTo = refIds[refIds.length - 1];
+        references = refIds;
+      }
     }
 
     const transport = this.createTransportFn({
@@ -440,6 +457,9 @@ export class ImapSmtpProvider implements ProviderAdapter {
 
     try {
       const info = await transport.sendMail({
+        messageId: generatedMessageId,
+        inReplyTo,
+        references,
         from: `"${ctx.account.name}" <${ctx.account.email}>`,
         to: input.to.map((a) => (a.name ? `"${a.name}" <${a.email}>` : a.email)).join(', '),
         cc: input.cc?.map((a) => a.email).join(', '),
@@ -453,7 +473,8 @@ export class ImapSmtpProvider implements ProviderAdapter {
           contentType: a.mimeType
         }))
       });
-      return { remoteId: info.messageId };
+      const finalMsgId = info.messageId || generatedMessageId;
+      return { remoteId: finalMsgId, messageIdHeader: finalMsgId };
     } finally {
       transport.close();
     }
