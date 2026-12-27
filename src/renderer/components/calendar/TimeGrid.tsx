@@ -577,7 +577,7 @@ export function TimeGrid({
                             !readOnlyCalendarIds?.has(dragged.calendarId)
                           ) {
                             const origDurationMs = Math.max(
-                              30 * 60_000,
+                              15 * 60_000,
                               new Date(dragged.endAt).getTime() - new Date(dragged.startAt).getTime()
                             );
                             const movedEnd = new Date(s.getTime() + origDurationMs);

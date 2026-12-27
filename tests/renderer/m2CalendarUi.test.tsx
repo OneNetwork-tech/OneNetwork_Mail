@@ -1,10 +1,13 @@
 import React from 'react';
-import { beforeEach, describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { installMockMeridian } from './mockMeridian';
 import { useAppStore } from '../../src/renderer/store/appStore';
 import { CalendarView } from '../../src/renderer/components/calendar/CalendarView';
+import { EventEditorModal } from '../../src/renderer/components/calendar/EventEditorModal';
+import { PrivacyFocusModal } from '../../src/renderer/components/calendar/PrivacyFocusModal';
+import { AgendaRail } from '../../src/renderer/components/shell/AgendaRail';
 import { ThreadReader } from '../../src/renderer/components/mail/ThreadReader';
 
 describe('Meridian 2.0 M2 Task 4: TasksPanel, PrivacyFocusModal, CalendarView Toolbar & Turn into Task', () => {
@@ -103,5 +106,93 @@ describe('Meridian 2.0 M2 Task 4: TasksPanel, PrivacyFocusModal, CalendarView To
         sourceMessageId: 'm-1'
       })
     );
+  });
+
+  it('opens mirrored events from AgendaRail in Privacy Shield locked mode and uses responsive wrapping toolbar in CalendarView', async () => {
+    installMockMeridian();
+    await useAppStore.getState().bootstrap();
+
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 14, 0, 0, 0);
+    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 15, 0, 0, 0);
+    useAppStore.setState({
+      todayEvents: [
+        {
+          occurrenceId: 'occ-mir-today',
+          eventId: 'ev-mir-today',
+          accountId: 'acc-work',
+          calendarId: 'cal-work',
+          calendarColor: '#6366f1',
+          calendarName: 'Northstar Work',
+          accountName: 'Northstar Work',
+          title: 'Busy',
+          description: '',
+          location: '',
+          meetingUrl: null,
+          startAt: start.toISOString(),
+          endAt: end.toISOString(),
+          isAllDay: false,
+          isRecurring: false,
+          rrule: null,
+          status: 'confirmed',
+          rsvpStatus: 'accepted',
+          attendees: [],
+          reminderMinutes: null,
+          sourceMessageId: null,
+          mirrorRuleId: 'rule-m-1',
+          mirrorSourceEventId: 'ev-src-1',
+          conflictCount: 0,
+          conflictingEventIds: []
+        }
+      ]
+    });
+
+    const user = userEvent.setup();
+    const firstRender = render(
+      <>
+        <AgendaRail />
+        <EventEditorModal />
+      </>
+    );
+
+    await user.click(screen.getByRole('button', { name: /busy/i }));
+    expect(screen.getByText(/privacy shield/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /save event/i })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /delete/i })).toBeNull();
+    firstRender.unmount();
+
+    const { unmount } = render(<CalendarView />);
+    const toolbar = screen.getByTestId('calendar-toolbar');
+    expect(toolbar.className).toContain('min-h-12');
+    expect(toolbar.className).toContain('flex-wrap');
+    unmount();
+  });
+
+  it('preserves PrivacyFocusModal inputs across background updates and displays saveMirrorRule errors inline', async () => {
+    installMockMeridian({
+      saveMirrorRule: vi.fn(async () => {
+        throw new Error('Cannot mirror to a read-only calendar');
+      })
+    });
+    await useAppStore.getState().bootstrap();
+
+    const user = userEvent.setup();
+    render(<PrivacyFocusModal open onClose={() => {}} />);
+
+    const labelInput = screen.getByLabelText(/busy label/i) as HTMLInputElement;
+    await user.clear(labelInput);
+    await user.type(labelInput, 'Private');
+
+    // Simulate a background settings refresh while modal is open
+    act(() => {
+      useAppStore.setState((s) => ({ settings: { ...s.settings, syncIntervalMinutes: 10 } }));
+    });
+    expect(labelInput.value).toBe('Private');
+
+    // Submitting a failing saveMirrorRule displays the error inline instead of throwing unhandled rejection
+    await user.selectOptions(screen.getByLabelText(/source calendar/i), 'cal-work');
+    await user.selectOptions(screen.getByLabelText(/target calendar/i), 'cal-personal');
+    await user.click(screen.getByRole('button', { name: /add rule/i }));
+    expect(screen.getByText(/cannot mirror to a read-only calendar/i)).toBeInTheDocument();
   });
 });

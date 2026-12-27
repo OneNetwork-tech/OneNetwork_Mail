@@ -201,4 +201,38 @@ describe('Meridian 2.0 M2 Task 3: TimeGrid Dual Timezone, Edge Resize, Task Drop
     expect(screen.getByRole('button', { name: /save event/i })).toBeDisabled();
     expect(screen.queryByRole('button', { name: /delete/i })).toBeNull();
   });
+
+  it('preserves 15-minute duration when drag-rescheduling a 15-minute event to another slot', () => {
+    const onReschedule = vi.fn();
+    const shortEv = makeLocalEvent({
+      occurrenceId: 'occ-15m',
+      eventId: 'ev-15m',
+      title: 'Quick Standup',
+      startHour: 10,
+      endHour: 10,
+      endMin: 15
+    });
+
+    render(
+      <TimeGrid
+        mode="day"
+        anchorDate="2026-12-28"
+        events={[shortEv]}
+        onSlotClick={() => {}}
+        onEventClick={() => {}}
+        onEventReschedule={onReschedule}
+      />
+    );
+
+    const slot = screen.getByTestId('timegrid-slot-2026-12-28-14');
+    fireEvent.drop(slot, {
+      dataTransfer: {
+        getData: (type: string) => (type === 'application/x-meridian-event' ? 'occ-15m' : '')
+      }
+    });
+
+    expect(onReschedule).toHaveBeenCalledTimes(1);
+    const [, newStart, newEnd] = onReschedule.mock.calls[0];
+    expect((new Date(newEnd).getTime() - new Date(newStart).getTime()) / 60_000).toBe(15);
+  });
 });

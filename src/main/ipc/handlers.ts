@@ -511,6 +511,62 @@ export function deleteAccountWithMirrorCleanup(
   return { hasRemoteMutations };
 }
 
+export function deleteEventSafely(
+  deps: Pick<IpcDependencies, 'accountsRepo' | 'calendarsRepo' | 'mirrorRepo' | 'outboxRepo'>,
+  eventId: string
+): { deleted: boolean; hasRemoteMutations: boolean } {
+  const existing = deps.calendarsRepo.getEvent(eventId);
+  if (!existing) return { deleted: false, hasRemoteMutations: false };
+
+  if (existing.mirrorRuleId) {
+    throw new Error('Mirrored Busy events are managed automatically by Privacy Shield.');
+  }
+  const cal = deps.calendarsRepo.getCalendar(existing.calendarId);
+  if (cal?.readOnly) {
+    throw new Error('Cannot delete an event on a read-only calendar.');
+  }
+
+  const acc = deps.accountsRepo.getAccount(existing.accountId);
+  deps.calendarsRepo.deleteEvent(eventId);
+  let hasRemoteMutations = false;
+  if (acc && acc.providerType !== 'demo' && acc.providerType !== 'ics_feed' && existing.remoteUid) {
+    deps.outboxRepo.enqueue({
+      accountId: acc.id,
+      entityType: 'event',
+      action: 'delete_event',
+      payload: {
+        remoteUid: existing.remoteUid,
+        calendarRemoteId: cal?.remoteId ?? ''
+      }
+    });
+    hasRemoteMutations = true;
+  }
+  const mirrorRes = reconcileBusyMirrors({
+    calendarsRepo: deps.calendarsRepo,
+    mirrorRepo: deps.mirrorRepo,
+    accountsRepo: deps.accountsRepo,
+    outboxRepo: deps.outboxRepo
+  });
+  if (mirrorRes.hasRemoteMutations) hasRemoteMutations = true;
+  return { deleted: true, hasRemoteMutations };
+}
+
+export function removeDemoWithMirrorCleanup(
+  deps: Pick<IpcDependencies, 'accountsRepo' | 'calendarsRepo' | 'mirrorRepo' | 'outboxRepo'>,
+  nowIso = new Date().toISOString()
+): { hasRemoteMutations: boolean } {
+  const demoAccounts = deps.accountsRepo
+    .listAccounts()
+    .filter((a) => a.providerType === 'demo');
+  let hasRemoteMutations = false;
+  for (const acc of demoAccounts) {
+    const res = deleteAccountWithMirrorCleanup(deps, acc.id, nowIso);
+    if (res.hasRemoteMutations) hasRemoteMutations = true;
+  }
+  removeDemoAccounts(deps.accountsRepo);
+  return { hasRemoteMutations };
+}
+
 export function registerIpcHandlers(deps: IpcDependencies): void {
   const getAiConfig = (): AiRuntimeConfig => {
     const settings = deps.settingsRepo.getSettings();
@@ -1176,33 +1232,11 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   });
 
   ipcMain.handle(IPC_CHANNELS.CALENDAR_DELETE_EVENT, (_e, eventId: string) => {
-    const existing = deps.calendarsRepo.getEvent(eventId);
-    if (existing) {
-      const cal = deps.calendarsRepo.getCalendar(existing.calendarId);
-      const acc = deps.accountsRepo.getAccount(existing.accountId);
-      deps.calendarsRepo.deleteEvent(eventId);
-      let shouldFlush = false;
-      if (acc && acc.providerType !== 'demo' && acc.providerType !== 'ics_feed' && existing.remoteUid) {
-        deps.outboxRepo.enqueue({
-          accountId: acc.id,
-          entityType: 'event',
-          action: 'delete_event',
-          payload: {
-            remoteUid: existing.remoteUid,
-            calendarRemoteId: cal?.remoteId ?? ''
-          }
-        });
-        shouldFlush = true;
-      }
-      const mirrorRes = reconcileBusyMirrors({
-        calendarsRepo: deps.calendarsRepo,
-        mirrorRepo: deps.mirrorRepo,
-        accountsRepo: deps.accountsRepo,
-        outboxRepo: deps.outboxRepo
-      });
-      if (shouldFlush || mirrorRes.hasRemoteMutations) {
-        void deps.syncManager.processOutbox();
-      }
+    const res = deleteEventSafely(deps, eventId);
+    if (res.hasRemoteMutations) {
+      void deps.syncManager.processOutbox();
+    }
+    if (res.deleted) {
       deps.notifyCalendarUpdated();
     }
   });
@@ -1564,17 +1598,24 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   });
 
   ipcMain.handle(IPC_CHANNELS.DEMO_RESET, () => {
+    const cleanup = removeDemoWithMirrorCleanup(deps);
     resetDemoWorkspace({
       accountsRepo: deps.accountsRepo,
       messagesRepo: deps.messagesRepo,
       calendarsRepo: deps.calendarsRepo
     });
+    if (cleanup.hasRemoteMutations) {
+      void deps.syncManager.processOutbox();
+    }
     deps.notifyMailUpdated();
     deps.notifyCalendarUpdated();
   });
 
   ipcMain.handle(IPC_CHANNELS.DEMO_REMOVE, () => {
-    removeDemoAccounts(deps.accountsRepo);
+    const cleanup = removeDemoWithMirrorCleanup(deps);
+    if (cleanup.hasRemoteMutations) {
+      void deps.syncManager.processOutbox();
+    }
     deps.notifyMailUpdated();
     deps.notifyCalendarUpdated();
   });

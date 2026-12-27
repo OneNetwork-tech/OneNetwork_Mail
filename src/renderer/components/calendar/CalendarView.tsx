@@ -113,7 +113,8 @@ export function CalendarView(): React.ReactElement {
       {!sidebarCollapsed && <CalendarSidebar />}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg-app)' }}>
         <div
-          className="flex h-12 shrink-0 items-center justify-between border-b px-4"
+          data-testid="calendar-toolbar"
+          className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-1.5"
           style={{ backgroundColor: 'var(--bg-panel)' }}
         >
           <div className="flex items-center gap-2">

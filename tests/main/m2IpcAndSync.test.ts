@@ -12,10 +12,13 @@ import { BusyMirrorRepo } from '../../src/main/db/busyMirrorRepo';
 import { SyncManager } from '../../src/main/sync/syncManager';
 import {
   deleteAccountWithMirrorCleanup,
+  deleteEventSafely,
   deleteMirrorRuleWithCleanup,
+  removeDemoWithMirrorCleanup,
   scheduleFocusTimeBlocks,
   scheduleTaskOnCalendarSlot
 } from '../../src/main/ipc/handlers';
+import { reconcileBusyMirrors } from '../../src/main/domain/busyMirror';
 import type { ProviderAdapter } from '../../src/main/providers/types';
 
 describe('Meridian 2.0 M2 Task 2: Task Scheduling, Focus Time, Mirror Cleanup & SyncManager Integration', () => {
@@ -290,5 +293,180 @@ describe('Meridian 2.0 M2 Task 2: Task Scheduling, Focus Time, Mirror Cleanup & 
     );
     expect(accountsRepo.getAccount(personal.id)).toBeNull();
     expect(calendarsRepo.listAllEvents(wCal.id)).toHaveLength(0);
+  });
+
+  it('rejects deleting mirrored or read-only events, cleans up demo mirrors on demo remove, migrates mirrors on rule target change, and serializes concurrent processOutbox calls', async () => {
+    const demoAcc = accountsRepo.upsertAccount({
+      id: 'acc-demo',
+      name: 'Demo',
+      email: 'demo@example.com',
+      providerType: 'demo',
+      capabilities: { mail: false, calendar: true },
+      color: '#10b981',
+      config: {}
+    });
+    const workA = accountsRepo.upsertAccount({
+      id: 'acc-wa',
+      name: 'Work A',
+      email: 'a@corp.io',
+      providerType: 'google_oauth',
+      capabilities: { mail: false, calendar: true },
+      color: '#6366f1',
+      config: {}
+    });
+    const workB = accountsRepo.upsertAccount({
+      id: 'acc-wb',
+      name: 'Work B',
+      email: 'b@corp.io',
+      providerType: 'google_oauth',
+      capabilities: { mail: false, calendar: true },
+      color: '#f59e0b',
+      config: {}
+    });
+
+    const dCal = calendarsRepo.upsertCalendar({
+      id: 'cal-demo',
+      accountId: demoAcc.id,
+      remoteId: 'primary',
+      name: 'Demo Cal',
+      color: '#10b981',
+      isVisible: true,
+      isPrimary: true,
+      readOnly: false,
+      ctag: null
+    });
+    const wCalA = calendarsRepo.upsertCalendar({
+      id: 'cal-wa',
+      accountId: workA.id,
+      remoteId: 'primary',
+      name: 'Work A',
+      color: '#6366f1',
+      isVisible: true,
+      isPrimary: true,
+      readOnly: false,
+      ctag: null
+    });
+    const wCalB = calendarsRepo.upsertCalendar({
+      id: 'cal-wb',
+      accountId: workB.id,
+      remoteId: 'primary',
+      name: 'Work B',
+      color: '#f59e0b',
+      isVisible: true,
+      isPrimary: true,
+      readOnly: false,
+      ctag: null
+    });
+    const roCal = calendarsRepo.upsertCalendar({
+      id: 'cal-ro',
+      accountId: workA.id,
+      remoteId: 'ro',
+      name: 'Holidays',
+      color: '#94a3b8',
+      isVisible: true,
+      isPrimary: false,
+      readOnly: true,
+      ctag: null
+    });
+
+    const roEv = calendarsRepo.saveEventInput({
+      accountId: workA.id,
+      calendarId: roCal.id,
+      title: 'Holiday',
+      startAt: '2026-12-28T09:00:00.000Z',
+      endAt: '2026-12-28T10:00:00.000Z'
+    });
+    const srcEv = calendarsRepo.saveEventInput({
+      accountId: demoAcc.id,
+      calendarId: dCal.id,
+      title: 'Personal Errand',
+      startAt: '2026-12-28T14:00:00.000Z',
+      endAt: '2026-12-28T15:00:00.000Z'
+    });
+
+    const rule = mirrorRepo.upsertRule({
+      sourceCalendarId: dCal.id,
+      targetCalendarId: wCalA.id,
+      label: 'Busy',
+      enabled: true
+    });
+    const nowIso = '2026-12-27T09:00:00.000Z';
+    reconcileBusyMirrors({ calendarsRepo, mirrorRepo, accountsRepo, outboxRepo }, { nowIso });
+
+    const mirrorOnA = calendarsRepo.listAllEvents(wCalA.id)[0];
+    expect(mirrorOnA).toBeDefined();
+    // Simulate remote sync assigned remoteUid
+    calendarsRepo.upsertEvent({ ...mirrorOnA, remoteUid: 'google-a-1' });
+
+    // Critical #1: deleteEventSafely rejects mirrored & read-only events
+    expect(() =>
+      deleteEventSafely({ accountsRepo, calendarsRepo, mirrorRepo, outboxRepo }, mirrorOnA.id)
+    ).toThrow(/privacy shield/i);
+    expect(() =>
+      deleteEventSafely({ accountsRepo, calendarsRepo, mirrorRepo, outboxRepo }, roEv.id)
+    ).toThrow(/read-only/i);
+
+    // Important #3: Changing rule targetCalendarId migrates mirror from wCalA -> wCalB
+    mirrorRepo.upsertRule({
+      id: rule.id,
+      sourceCalendarId: dCal.id,
+      targetCalendarId: wCalB.id,
+      label: 'Busy',
+      enabled: true
+    });
+    const migrateRes = reconcileBusyMirrors(
+      { calendarsRepo, mirrorRepo, accountsRepo, outboxRepo },
+      { nowIso }
+    );
+    expect(migrateRes.deleted).toBe(1);
+    expect(migrateRes.created).toBe(1);
+    expect(calendarsRepo.listAllEvents(wCalA.id)).toHaveLength(0);
+    expect(calendarsRepo.listAllEvents(wCalB.id)).toHaveLength(1);
+    expect(
+      outboxRepo.listAll().some((m) => m.accountId === workA.id && m.action === 'delete_event')
+    ).toBe(true);
+
+    // Important #1: removeDemoWithMirrorCleanup cleans mirrors on real target wCalB before deleting demo account
+    const mirrorOnB = calendarsRepo.listAllEvents(wCalB.id)[0];
+    calendarsRepo.upsertEvent({ ...mirrorOnB, remoteUid: 'google-b-1' });
+    removeDemoWithMirrorCleanup({ accountsRepo, calendarsRepo, mirrorRepo, outboxRepo }, nowIso);
+    expect(calendarsRepo.listAllEvents(wCalB.id)).toHaveLength(0);
+    expect(
+      outboxRepo.listAll().some((m) => m.accountId === workB.id && m.action === 'delete_event')
+    ).toBe(true);
+
+    // Important #2: Concurrent SyncManager.processOutbox() must not execute the same mutation twice
+    const outboxCopy = outboxRepo.listAll();
+    for (const m of outboxCopy) outboxRepo.deleteMutation(m.id);
+    outboxRepo.enqueue({
+      accountId: workA.id,
+      entityType: 'event',
+      action: 'upsert_event',
+      payload: { eventId: srcEv.id }
+    });
+    let applyCount = 0;
+    const slowAdapter: ProviderAdapter = {
+      applyOutboxMutation: async () => {
+        applyCount += 1;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+    };
+    const sm = new SyncManager({
+      accountsRepo,
+      messagesRepo,
+      calendarsRepo,
+      outboxRepo,
+      settingsRepo,
+      mirrorRepo,
+      resolveAdapter: () => slowAdapter,
+      onStatus: () => {},
+      onConflict: () => {},
+      onNotify: () => {},
+      onMailUpdated: () => {},
+      onCalendarUpdated: () => {}
+    });
+
+    await Promise.all([sm.processOutbox(), sm.processOutbox()]);
+    expect(applyCount).toBe(1);
   });
 });

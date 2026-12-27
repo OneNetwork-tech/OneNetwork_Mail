@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw, Shield, Sparkles, Trash2, X } from 'lucide-react';
 import { useAppStore } from '../../store/appStore';
 
@@ -31,9 +31,12 @@ export function PrivacyFocusModal({
   const [focusMinutes, setFocusMinutes] = useState(120);
   const [focusStartHour, setFocusStartHour] = useState(9);
   const [focusEndHour, setFocusEndHour] = useState(12);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
     setRuleError(null);
     setSourceCalId(calendars[0]?.id ?? '');
     setTargetCalId(writableCalendars[1]?.id ?? writableCalendars[0]?.id ?? '');
@@ -66,12 +69,16 @@ export function PrivacyFocusModal({
       return;
     }
     setRuleError(null);
-    await saveMirrorRule({
-      sourceCalendarId: sourceCalId,
-      targetCalendarId: targetCalId,
-      label: label.trim() || 'Busy',
-      enabled: true
-    });
+    try {
+      await saveMirrorRule({
+        sourceCalendarId: sourceCalId,
+        targetCalendarId: targetCalId,
+        label: label.trim() || 'Busy',
+        enabled: true
+      });
+    } catch (err) {
+      setRuleError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleSaveFocusSettings = async (e: React.FormEvent): Promise<void> => {

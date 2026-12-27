@@ -53,6 +53,8 @@ export class SyncManager {
   private readonly firedReminders = new Set<string>();
   private readonly syncingAccounts = new Set<string>();
   private processingScheduled = false;
+  private processingOutbox = false;
+  private outboxRerunRequested = false;
 
   constructor(private readonly deps: SyncManagerDeps) {}
 
@@ -345,55 +347,69 @@ export class SyncManager {
   }
 
   async processOutbox(nowIso = new Date().toISOString()): Promise<void> {
-    const due = this.deps.outboxRepo.listDue(nowIso);
-    const nowMs = new Date(nowIso).getTime();
+    if (this.processingOutbox) {
+      this.outboxRerunRequested = true;
+      return;
+    }
+    this.processingOutbox = true;
+    try {
+      let currentNowIso = nowIso;
+      do {
+        this.outboxRerunRequested = false;
+        const due = this.deps.outboxRepo.listDue(currentNowIso);
+        const nowMs = new Date(currentNowIso).getTime();
 
-    for (const mutation of due) {
-      const account = this.deps.accountsRepo.getAccount(mutation.accountId);
-      if (!account) {
-        this.deps.outboxRepo.markSucceeded(mutation.id);
-        continue;
-      }
-      const adapter = this.deps.resolveAdapter(account);
-      if (!adapter?.applyOutboxMutation) {
-        this.deps.outboxRepo.markSucceeded(mutation.id);
-        continue;
-      }
+        for (const mutation of due) {
+          const account = this.deps.accountsRepo.getAccount(mutation.accountId);
+          if (!account) {
+            this.deps.outboxRepo.markSucceeded(mutation.id);
+            continue;
+          }
+          const adapter = this.deps.resolveAdapter(account);
+          if (!adapter?.applyOutboxMutation) {
+            this.deps.outboxRepo.markSucceeded(mutation.id);
+            continue;
+          }
 
-      try {
-        const ctx = this.buildContext(account);
-        await adapter.applyOutboxMutation(mutation, ctx);
-        this.deps.outboxRepo.markSucceeded(mutation.id);
-      } catch (err) {
-        if (err instanceof EtagConflictError) {
-          // Server-wins resolution with non-destructive conflict notification
-          this.deps.calendarsRepo.upsertEvent(err.serverEvent);
-          this.deps.outboxRepo.markSucceeded(mutation.id);
-          this.deps.onConflict({
-            accountId: account.id,
-            entityType: 'event',
-            entityId: err.serverEvent.id,
-            title: err.serverEvent.title,
-            message: err.message,
-            localCopy: mutation.payload
-          });
-          this.deps.onCalendarUpdated();
-        } else if (err instanceof ReauthRequiredError) {
-          this.deps.accountsRepo.updateSyncStatus(account.id, { lastError: 'REAUTH_REQUIRED' });
-          const nextRetry = new Date(nowMs + 15 * 60_000).toISOString();
-          this.deps.outboxRepo.markFailed(mutation.id, 'REAUTH_REQUIRED', nextRetry);
-          this.deps.onStatus({
-            accountId: account.id,
-            state: 'reauth_required',
-            message: 'Re-authentication required to flush pending changes.'
-          });
-        } else {
-          const backoffSeconds = Math.min(3600, 30 * Math.pow(2, mutation.attempts));
-          const nextRetry = new Date(nowMs + backoffSeconds * 1000).toISOString();
-          const message = err instanceof Error ? err.message : String(err);
-          this.deps.outboxRepo.markFailed(mutation.id, message, nextRetry);
+          try {
+            const ctx = this.buildContext(account);
+            await adapter.applyOutboxMutation(mutation, ctx);
+            this.deps.outboxRepo.markSucceeded(mutation.id);
+          } catch (err) {
+            if (err instanceof EtagConflictError) {
+              // Server-wins resolution with non-destructive conflict notification
+              this.deps.calendarsRepo.upsertEvent(err.serverEvent);
+              this.deps.outboxRepo.markSucceeded(mutation.id);
+              this.deps.onConflict({
+                accountId: account.id,
+                entityType: 'event',
+                entityId: err.serverEvent.id,
+                title: err.serverEvent.title,
+                message: err.message,
+                localCopy: mutation.payload
+              });
+              this.deps.onCalendarUpdated();
+            } else if (err instanceof ReauthRequiredError) {
+              this.deps.accountsRepo.updateSyncStatus(account.id, { lastError: 'REAUTH_REQUIRED' });
+              const nextRetry = new Date(nowMs + 15 * 60_000).toISOString();
+              this.deps.outboxRepo.markFailed(mutation.id, 'REAUTH_REQUIRED', nextRetry);
+              this.deps.onStatus({
+                accountId: account.id,
+                state: 'reauth_required',
+                message: 'Re-authentication required to flush pending changes.'
+              });
+            } else {
+              const backoffSeconds = Math.min(3600, 30 * Math.pow(2, mutation.attempts));
+              const nextRetry = new Date(nowMs + backoffSeconds * 1000).toISOString();
+              const message = err instanceof Error ? err.message : String(err);
+              this.deps.outboxRepo.markFailed(mutation.id, message, nextRetry);
+            }
+          }
         }
-      }
+        currentNowIso = new Date().toISOString();
+      } while (this.outboxRerunRequested);
+    } finally {
+      this.processingOutbox = false;
     }
   }
 

@@ -141,7 +141,21 @@ export function reconcileBusyMirrors(
 
     const existingMirrors = deps.mirrorRepo.listMirrorEventsByRule(rule.id);
     const existingByKey = new Map<string, CalendarEvent>();
+    const remainingOnTarget: CalendarEvent[] = [];
     for (const em of existingMirrors) {
+      if (em.calendarId !== targetCal.id) {
+        // Rule targetCalendarId changed: prune future mirrors on the old target calendar
+        if (em.startAt >= windowStartIso) {
+          const oldCal = deps.calendarsRepo.getCalendar(em.calendarId);
+          deps.calendarsRepo.deleteEvent(em.id);
+          deleted += 1;
+          if (enqueueDeleteMirrorIfRemote(deps, em, oldCal?.remoteId ?? '')) {
+            hasRemoteMutations = true;
+          }
+        }
+        continue;
+      }
+      remainingOnTarget.push(em);
       if (em.mirrorSourceEventId) {
         existingByKey.set(em.mirrorSourceEventId, em);
       }
@@ -206,7 +220,7 @@ export function reconcileBusyMirrors(
     }
 
     // Prune orphaned future/current mirrors (preserve historical past mirrors before windowStartIso)
-    for (const em of existingMirrors) {
+    for (const em of remainingOnTarget) {
       if (em.startAt < windowStartIso) continue;
       if (!em.mirrorSourceEventId || !desired.has(em.mirrorSourceEventId)) {
         deps.calendarsRepo.deleteEvent(em.id);
