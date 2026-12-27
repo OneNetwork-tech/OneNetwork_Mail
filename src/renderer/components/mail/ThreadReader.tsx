@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import DOMPurify from 'dompurify';
 import {
   Archive,
+  BellRing,
   CalendarPlus,
   Check,
   Clock,
@@ -20,6 +21,7 @@ import {
   ShieldAlert,
   Sparkles,
   Star,
+  Tag,
   Trash2,
   X
 } from 'lucide-react';
@@ -33,9 +35,17 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function ThreadReader(): React.ReactElement {
+export interface ThreadReaderProps {
+  isPopout?: boolean;
+  onClosePopout?: () => void;
+}
+
+export function ThreadReader({ isPopout = false, onClosePopout }: ThreadReaderProps = {}): React.ReactElement {
   const activeMessages = useAppStore((s) => s.activeMessages);
   const activeThreadId = useAppStore((s) => s.activeThreadId);
+  const threads = useAppStore((s) => s.threads);
+  const labels = useAppStore((s) => s.labels);
+  const followUps = useAppStore((s) => s.followUps);
   const accounts = useAppStore((s) => s.accounts);
   const updateThreadFlags = useAppStore((s) => s.updateThreadFlags);
   const snoozeThread = useAppStore((s) => s.snoozeThread);
@@ -43,11 +53,16 @@ export function ThreadReader(): React.ReactElement {
   const trustSender = useAppStore((s) => s.trustSender);
   const rsvpInvite = useAppStore((s) => s.rsvpInvite);
   const openComposer = useAppStore((s) => s.openComposer);
+  const openPopout = useAppStore((s) => s.openPopout);
   const openEventFromMessage = useAppStore((s) => s.openEventFromMessage);
   const sendComposedMail = useAppStore((s) => s.sendComposedMail);
+  const setThreadLabels = useAppStore((s) => s.setThreadLabels);
+  const dismissFollowUp = useAppStore((s) => s.dismissFollowUp);
+  const snoozeFollowUp = useAppStore((s) => s.snoozeFollowUp);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [showSnooze, setShowSnooze] = useState(false);
+  const [showLabelPopover, setShowLabelPopover] = useState(false);
   const [quickReplyText, setQuickReplyText] = useState('');
   const [sendingQuickReply, setSendingQuickReply] = useState(false);
   const [aiSummary, setAiSummary] = useState<AiSummaryResult | null>(null);
@@ -83,6 +98,27 @@ export function ThreadReader(): React.ReactElement {
     activeMessages.find((m) => m.blockedRemoteCount > 0)?.fromEmail ?? latest.fromEmail;
   const unsubscribeMsg = activeMessages.find((m) => Boolean(m.listUnsubscribeUrl));
   const currentSummary = aiSummaryThreadId === activeThreadId ? aiSummary : null;
+  const activeThreadSummary = threads.find((t) => t.threadId === activeThreadId);
+  const threadLabels = activeThreadSummary?.labels ?? [];
+  const activeFollowUp = followUps.find(
+    (f) => f.threadId === activeThreadId && (f.status === 'due' || f.status === 'pending')
+  );
+
+  const openReplyOrForward = (draft: Parameters<typeof openComposer>[0]): void => {
+    if (isPopout) {
+      void openPopout({ kind: 'composer', draft });
+    } else {
+      openComposer(draft);
+    }
+  };
+
+  const handleToggleThreadLabel = async (labelId: string): Promise<void> => {
+    const currentIds = threadLabels.map((l) => l.id);
+    const nextIds = currentIds.includes(labelId)
+      ? currentIds.filter((id) => id !== labelId)
+      : [...currentIds, labelId];
+    await setThreadLabels(activeThreadId, nextIds);
+  };
 
   const handleSummarize = async (): Promise<void> => {
     if (!window.meridian?.summarizeThread) return;
@@ -155,9 +191,71 @@ export function ThreadReader(): React.ReactElement {
             </span>
           </div>
           <h1 className="mt-1 truncate text-base font-semibold">{latest.subject}</h1>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            {threadLabels.map((lbl) => (
+              <span
+                key={lbl.id}
+                className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                style={{ borderColor: `${lbl.color}66`, color: lbl.color }}
+              >
+                <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: lbl.color }} />
+                {lbl.name}
+              </span>
+            ))}
+            {labels.length > 0 && (
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label="Manage labels"
+                  onClick={() => setShowLabelPopover((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-full border border-dashed px-2 py-0.5 text-[10px] text-slate-400 hover:border-indigo-500/50 hover:text-indigo-300"
+                >
+                  <Tag className="h-2.5 w-2.5" />+ Label
+                </button>
+                {showLabelPopover && (
+                  <div
+                    className="absolute left-0 top-6 z-30 w-44 rounded-lg border p-1 shadow-xl"
+                    style={{ backgroundColor: 'var(--bg-elevated)' }}
+                  >
+                    {labels.map((lbl) => {
+                      const applied = threadLabels.some((t) => t.id === lbl.id);
+                      return (
+                        <button
+                          key={lbl.id}
+                          type="button"
+                          onClick={() => void handleToggleThreadLabel(lbl.id)}
+                          className="flex w-full items-center justify-between rounded px-2 py-1 text-left text-xs hover:bg-slate-500/15"
+                        >
+                          <span className="flex items-center gap-2 truncate">
+                            <span
+                              className="h-2 w-2 rounded-full"
+                              style={{ backgroundColor: lbl.color }}
+                            />
+                            {lbl.name}
+                          </span>
+                          {applied && <Check className="h-3 w-3 text-indigo-400" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="relative flex shrink-0 items-center gap-1">
+          {!isPopout && (
+            <button
+              type="button"
+              title="Pop out thread into separate window"
+              aria-label="Pop out thread"
+              onClick={() => void openPopout({ kind: 'thread', threadId: activeThreadId })}
+              className="rounded-lg p-2 text-slate-400 hover:bg-slate-500/10 hover:text-indigo-400"
+            >
+              <ExternalLink className="h-4 w-4" />
+            </button>
+          )}
           <button
             type="button"
             disabled={summarizing}
@@ -191,7 +289,11 @@ export function ThreadReader(): React.ReactElement {
           <button
             type="button"
             title="Archive (E)"
-            onClick={() => void updateThreadFlags(latest.threadId, { isArchived: true })}
+            aria-label="Archive"
+            onClick={async () => {
+              await updateThreadFlags(latest.threadId, { isArchived: true });
+              if (isPopout) onClosePopout?.();
+            }}
             className="rounded-lg p-2 text-slate-400 hover:bg-slate-500/10 hover:text-emerald-400"
           >
             <Archive className="h-4 w-4" />
@@ -199,6 +301,7 @@ export function ThreadReader(): React.ReactElement {
           <button
             type="button"
             title="Snooze (H)"
+            aria-label="Snooze"
             onClick={() => setShowSnooze((v) => !v)}
             className="rounded-lg p-2 text-slate-400 hover:bg-slate-500/10 hover:text-amber-400"
           >
@@ -207,6 +310,7 @@ export function ThreadReader(): React.ReactElement {
           <button
             type="button"
             title="Pin"
+            aria-label="Pin"
             onClick={() => void updateThreadFlags(latest.threadId, { isPinned: !latest.isPinned })}
             className={`rounded-lg p-2 hover:bg-slate-500/10 ${
               latest.isPinned ? 'text-indigo-400' : 'text-slate-400'
@@ -217,6 +321,7 @@ export function ThreadReader(): React.ReactElement {
           <button
             type="button"
             title="Star (S)"
+            aria-label="Star"
             onClick={() =>
               void updateThreadFlags(latest.threadId, { isStarred: !latest.isStarred })
             }
@@ -229,7 +334,11 @@ export function ThreadReader(): React.ReactElement {
           <button
             type="button"
             title="Delete (#)"
-            onClick={() => void updateThreadFlags(latest.threadId, { isTrashed: true })}
+            aria-label="Delete"
+            onClick={async () => {
+              await updateThreadFlags(latest.threadId, { isTrashed: true });
+              if (isPopout) onClosePopout?.();
+            }}
             className="rounded-lg p-2 text-slate-400 hover:bg-slate-500/10 hover:text-rose-400"
           >
             <Trash2 className="h-4 w-4" />
@@ -237,12 +346,48 @@ export function ThreadReader(): React.ReactElement {
 
           {showSnooze && (
             <SnoozePopover
-              onSelect={(until) => void snoozeThread(latest.threadId, until)}
+              onSelect={async (until) => {
+                await snoozeThread(latest.threadId, until);
+                if (isPopout) onClosePopout?.();
+              }}
               onClose={() => setShowSnooze(false)}
             />
           )}
         </div>
       </div>
+
+      {/* Active Follow-Up Banner */}
+      {activeFollowUp && (
+        <div className="flex items-center justify-between gap-3 border-b bg-amber-500/15 px-5 py-2 text-xs text-amber-200">
+          <div className="flex items-center gap-2">
+            <BellRing className="h-4 w-4 shrink-0 text-amber-400" />
+            <span>
+              {activeFollowUp.status === 'due'
+                ? `Follow-up reminder due — no reply yet from ${activeFollowUp.recipientEmail}.`
+                : `Waiting for reply from ${activeFollowUp.recipientEmail} (reminds ${new Date(
+                    activeFollowUp.remindAt
+                  ).toLocaleDateString()}).`}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void snoozeFollowUp(activeFollowUp.id, 2)}
+              className="rounded-md border border-amber-400/40 px-2 py-1 font-medium hover:bg-amber-500/20"
+            >
+              Snooze +2d
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss follow-up"
+              onClick={() => void dismissFollowUp(activeFollowUp.id)}
+              className="rounded-md bg-amber-500/25 px-2.5 py-1 font-medium hover:bg-amber-500/35"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Privacy Shield Banner */}
       {totalBlockedRemote > 0 && (
@@ -346,7 +491,7 @@ export function ThreadReader(): React.ReactElement {
                     type="button"
                     title="Reply (R)"
                     onClick={() =>
-                      openComposer({
+                      openReplyOrForward({
                         accountId: msg.accountId,
                         to: msg.fromEmail,
                         subject: msg.subject.startsWith('Re:') ? msg.subject : `Re: ${msg.subject}`,
@@ -362,7 +507,7 @@ export function ThreadReader(): React.ReactElement {
                     type="button"
                     title="Reply All (A)"
                     onClick={() =>
-                      openComposer({
+                      openReplyOrForward({
                         accountId: msg.accountId,
                         to: msg.fromEmail,
                         cc: msg.cc.map((c) => c.email).join(', '),
@@ -379,7 +524,7 @@ export function ThreadReader(): React.ReactElement {
                     type="button"
                     title="Forward (F)"
                     onClick={() =>
-                      openComposer({
+                      openReplyOrForward({
                         accountId: msg.accountId,
                         to: '',
                         subject: msg.subject.startsWith('Fwd:')

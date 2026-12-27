@@ -18,8 +18,18 @@ import { CommandPalette } from './components/command-palette/CommandPalette';
 import { SendersDirectoryView } from './components/senders/SendersDirectoryView';
 import { AccountsView } from './components/accounts/AccountsView';
 import { SettingsView } from './components/settings/SettingsView';
+import { PopoutShell } from './components/popout/PopoutShell';
 
 export function App(): React.ReactElement {
+  const isPopoutWindow =
+    typeof window !== 'undefined' && window.location.hash.startsWith('#popout/');
+  if (isPopoutWindow) {
+    return <PopoutShell />;
+  }
+  return <MainWorkspaceApp />;
+}
+
+function MainWorkspaceApp(): React.ReactElement {
   const bootstrap = useAppStore((s) => s.bootstrap);
   const activeView = useAppStore((s) => s.activeView);
   const smartView = useAppStore((s) => s.smartView);
