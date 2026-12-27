@@ -723,8 +723,7 @@ export function seedDemoWorkspace(repos: DemoRepos): void {
     dueDate: relativeIso(1, 17, 0).slice(0, 10),
     durationMinutes: 45,
     priority: 'high',
-    sourceMessageId: 'demo-msg-1a',
-    sourceAccountId: work.id
+    sourceMessageId: 'demo-msg-1a'
   });
   tasksRepo.upsertTask({
     id: 'demo-task-2',
@@ -733,8 +732,7 @@ export function seedDemoWorkspace(repos: DemoRepos): void {
     dueDate: relativeIso(2, 12, 0).slice(0, 10),
     durationMinutes: 30,
     priority: 'medium',
-    sourceMessageId: 'demo-msg-3',
-    sourceAccountId: studio.id
+    sourceMessageId: 'demo-msg-3'
   });
   tasksRepo.upsertTask({
     id: 'demo-task-3',
@@ -742,8 +740,7 @@ export function seedDemoWorkspace(repos: DemoRepos): void {
     notes: 'Share Terminal 2 landing details.',
     dueDate: relativeIso(0, 18, 0).slice(0, 10),
     durationMinutes: 15,
-    priority: 'low',
-    sourceAccountId: personal.id
+    priority: 'low'
   });
 
   mirrorRepo.upsertRule({
