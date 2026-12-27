@@ -463,6 +463,7 @@ export const SAMPLE_OOO_CONFIGS: OutOfOfficeConfig[] = [];
 export function installMockMeridian(overrides?: Partial<MeridianApi>): MeridianApi {
   let mockAppLocked: boolean | null = null;
   const api: MeridianApi = {
+    platform: 'win32',
     listAccounts: vi.fn(async () => SAMPLE_ACCOUNTS),
     saveAccount: vi.fn(async (input) => ({
       ...SAMPLE_ACCOUNTS[0],

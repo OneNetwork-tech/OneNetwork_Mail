@@ -306,7 +306,7 @@ export function SettingsView(): React.ReactElement {
           <div>
             <h1 className="text-lg font-semibold">Settings &amp; Automation</h1>
             <p className="text-slate-400">
-              Appearance, Windows lifecycle, Undo Send, AI Assistant, Inbox Rules, and OAuth apps.
+              Appearance, desktop lifecycle, Undo Send, AI Assistant, Inbox Rules, and OAuth apps.
             </p>
           </div>
           <button
@@ -373,7 +373,7 @@ export function SettingsView(): React.ReactElement {
 
           <label className="flex items-center justify-between rounded-xl border p-3">
             <div>
-              <div className="font-medium">Minimize to Windows system tray on close</div>
+              <div className="font-medium">Minimize to system tray on close</div>
               <div className="text-slate-400">
                 Keeps IMAP IDLE push sync, scheduled sends, and meeting reminders running.
               </div>
@@ -388,9 +388,9 @@ export function SettingsView(): React.ReactElement {
 
           <label className="flex items-center justify-between rounded-xl border p-3">
             <div>
-              <div className="font-medium">Start Meridian automatically with Windows</div>
+              <div className="font-medium">Start OneNetwork Mail automatically at login</div>
               <div className="text-slate-400">
-                Launches cleanly at Windows login so you never miss a calendar alert.
+                Launches cleanly at login on Windows, macOS, and Ubuntu so you never miss a calendar alert.
               </div>
             </div>
             <input
@@ -444,7 +444,7 @@ export function SettingsView(): React.ReactElement {
             <h2 className="text-sm font-semibold">AI Thread Summaries, Drafts &amp; Meeting Briefs</h2>
           </div>
           <p className="text-slate-400">
-            Works offline immediately using Meridian&apos;s local extractive engine, or plug in your own encrypted Gemini / OpenAI-compatible API key.
+            Works offline immediately using OneNetwork Mail&apos;s local extractive engine, or plug in your own encrypted Gemini / OpenAI-compatible API key.
           </p>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <div>
@@ -1324,7 +1324,7 @@ export function SettingsView(): React.ReactElement {
               <div>
                 <h2 className="text-sm font-semibold">App Lock (PIN &amp; Idle Timeout)</h2>
                 <p className="text-slate-400">
-                  Protect Meridian with a salted scrypt PIN on startup and after idle inactivity.
+                  Protect OneNetwork Mail with a salted scrypt PIN on startup and after idle inactivity.
                 </p>
               </div>
             </div>
@@ -1519,9 +1519,9 @@ export function SettingsView(): React.ReactElement {
         <section className="space-y-4 rounded-2xl border p-5" style={{ backgroundColor: 'var(--bg-panel)' }}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-semibold">About &amp; Updates — Meridian v{appVersion}</h2>
+              <h2 className="text-sm font-semibold">About &amp; Updates — OneNetwork Mail v{appVersion}</h2>
               <p className="text-slate-400">
-                Check for new Meridian desktop releases or configure an HTTPS GitHub/JSON release feed.
+                Check for new OneNetwork Mail desktop releases or configure an HTTPS GitHub/JSON release feed.
               </p>
             </div>
             <button
@@ -1552,7 +1552,7 @@ export function SettingsView(): React.ReactElement {
               type="url"
               value={updateFeedUrl}
               onChange={(e) => setUpdateFeedUrl(e.target.value)}
-              placeholder="https://api.github.com/repos/owner/meridian/releases/latest"
+              placeholder="https://api.github.com/repos/owner/onenetwork-mail/releases/latest"
               className="h-9 w-full rounded-lg border px-3"
               style={{ backgroundColor: 'var(--bg-app)' }}
             />
@@ -1568,7 +1568,7 @@ export function SettingsView(): React.ReactElement {
                   ? `Update check failed: ${lastUpdateCheck.error}`
                   : lastUpdateCheck.updateAvailable
                     ? `Update available: v${lastUpdateCheck.latestVersion} (current: v${lastUpdateCheck.currentVersion})`
-                    : `Meridian v${lastUpdateCheck.currentVersion} — You are up to date.`}
+                    : `OneNetwork Mail v${lastUpdateCheck.currentVersion} — You are up to date.`}
               </div>
               {lastUpdateCheck.releaseNotes && (
                 <p className="mt-1 text-slate-400">{lastUpdateCheck.releaseNotes}</p>

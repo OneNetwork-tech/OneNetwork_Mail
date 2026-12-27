@@ -4,7 +4,8 @@ import type { BackupRestoreResult } from '../../shared/types';
 import { withTransaction } from '../db/database';
 import { ALLOWED_RESTORE_SETTING_KEYS } from '../db/settingsRepo';
 
-const BACKUP_FORMAT = 'meridian-backup-v2';
+const BACKUP_FORMAT = 'onenetwork-backup-v2';
+const SUPPORTED_BACKUP_FORMATS = new Set(['onenetwork-backup-v2', 'meridian-backup-v2']);
 const EXCLUDED_SETTING_KEYS = new Set([
   'googleClientSecretRef',
   'aiApiKeyRef',
@@ -107,8 +108,15 @@ export function restoreEncryptedBackup(
     throw new Error('Invalid backup file format');
   }
 
-  if (env.format !== BACKUP_FORMAT || env.cipher !== 'aes-256-gcm' || !env.salt || !env.iv || !env.authTag || !env.ciphertext) {
-    throw new Error('Unsupported or corrupted Meridian backup file');
+  if (
+    !SUPPORTED_BACKUP_FORMATS.has(env.format) ||
+    env.cipher !== 'aes-256-gcm' ||
+    !env.salt ||
+    !env.iv ||
+    !env.authTag ||
+    !env.ciphertext
+  ) {
+    throw new Error('Unsupported or corrupted OneNetwork Mail backup file');
   }
 
   let payload: BackupPayload;
@@ -126,7 +134,7 @@ export function restoreEncryptedBackup(
     throw new Error('Incorrect backup password or corrupted backup data (decrypt failed)');
   }
 
-  if (payload.format !== BACKUP_FORMAT) {
+  if (!SUPPORTED_BACKUP_FORMATS.has(payload.format)) {
     throw new Error('Backup payload version mismatch');
   }
 

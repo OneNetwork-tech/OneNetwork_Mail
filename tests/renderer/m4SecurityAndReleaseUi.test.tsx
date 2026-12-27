@@ -6,6 +6,7 @@ import { installMockMeridian } from './mockMeridian';
 import { useAppStore } from '../../src/renderer/store/appStore';
 import { AppLockOverlay } from '../../src/renderer/components/security/AppLockOverlay';
 import { TopBar } from '../../src/renderer/components/shell/TopBar';
+import { ActivityRail } from '../../src/renderer/components/shell/ActivityRail';
 import { SettingsView } from '../../src/renderer/components/settings/SettingsView';
 import { PopoutShell } from '../../src/renderer/components/popout/PopoutShell';
 import { useKeyboardShortcuts } from '../../src/renderer/hooks/useKeyboardShortcuts';
@@ -44,7 +45,7 @@ describe('Meridian 2.0 M4 Task 3: AppLockOverlay, TopBar Maximize/Lock & Securit
     const user = userEvent.setup();
     render(<AppLockOverlay />);
 
-    expect(screen.getByRole('dialog', { name: /meridian app lock/i })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: /onenetwork mail app lock/i })).toBeInTheDocument();
     await user.type(screen.getByLabelText(/enter pin/i), '9999');
     await user.click(screen.getByRole('button', { name: /unlock/i }));
     expect(screen.getByText(/incorrect pin/i)).toBeInTheDocument();
@@ -95,7 +96,7 @@ describe('Meridian 2.0 M4 Task 3: AppLockOverlay, TopBar Maximize/Lock & Securit
     expect(api.restoreEncryptedBackup).toHaveBeenCalledWith('SecretPass2026');
 
     // Check for Updates
-    expect(screen.getByText(/meridian v2\.0\.0/i)).toBeInTheDocument();
+    expect(screen.getByText(/onenetwork mail v2\.0\.0/i)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /check for updates/i }));
     expect(api.checkForUpdates).toHaveBeenCalled();
     expect(screen.getByText(/you are up to date/i)).toBeInTheDocument();
@@ -137,7 +138,7 @@ describe('Meridian 2.0 M4 Task 3: AppLockOverlay, TopBar Maximize/Lock & Securit
 
     // PopoutShell must render AppLockOverlay while locked AND sync Maximize/Restore toggle
     render(<PopoutShell hash="#popout/thread/t-1" />);
-    expect(screen.getByRole('dialog', { name: /meridian app lock/i })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: /onenetwork mail app lock/i })).toBeInTheDocument();
     const maxBtn = screen.getByRole('button', { name: /maximize window/i });
     await user.click(maxBtn);
     expect(screen.getByRole('button', { name: /restore window/i })).toBeInTheDocument();
@@ -146,5 +147,23 @@ describe('Meridian 2.0 M4 Task 3: AppLockOverlay, TopBar Maximize/Lock & Securit
     const ok = await useAppStore.getState().unlockApp('1234');
     expect(ok.ok).toBe(true);
     expect(api.listAccounts).toHaveBeenCalled();
+  });
+
+  it('hides Windows frameless controls, uses ⌘K, and clears macOS traffic lights in ActivityRail (Review #2)', async () => {
+    installMockMeridian({ platform: 'darwin' });
+    await useAppStore.getState().bootstrap();
+
+    render(
+      <>
+        <ActivityRail />
+        <TopBar />
+      </>
+    );
+    expect(screen.getByText('OneNetwork Mail')).toBeInTheDocument();
+    expect(screen.getByText('⌘K')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /minimize window/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /maximize window/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /close window/i })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Primary Navigation').className).toContain('pt-12');
   });
 });

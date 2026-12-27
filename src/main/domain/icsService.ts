@@ -141,7 +141,7 @@ export function buildItipReplyIcs(input: ItipReplyInput): string {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//Meridian Desktop//EN',
+    'PRODID:-//OneNetwork Mail//EN',
     'METHOD:REPLY',
     'BEGIN:VEVENT',
     `UID:${input.uid}`,
@@ -163,13 +163,13 @@ export function exportEventsToIcs(events: CalendarEvent[]): string {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//Meridian Desktop//EN',
+    'PRODID:-//OneNetwork Mail//EN',
     'CALSCALE:GREGORIAN'
   ];
 
   for (const event of events) {
     lines.push('BEGIN:VEVENT');
-    lines.push(`UID:${event.remoteUid ?? `${event.id}@meridian.local`}`);
+    lines.push(`UID:${event.remoteUid ?? `${event.id}@onenetwork.mail`}`);
     lines.push(`DTSTAMP:${nowStamp}`);
     lines.push(`DTSTART:${formatIcsUtcDate(event.startAt)}`);
     lines.push(`DTEND:${formatIcsUtcDate(event.endAt)}`);

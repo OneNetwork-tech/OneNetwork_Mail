@@ -1712,8 +1712,13 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   ipcMain.handle(IPC_CHANNELS.BACKUP_EXPORT, async (_e, password: string) => {
     const encrypted = createEncryptedBackup(deps.db, password);
     const saveRes = await dialog.showSaveDialog({
-      defaultPath: `meridian-backup-${new Date().toISOString().slice(0, 10)}.meridian-backup`,
-      filters: [{ name: 'Meridian Encrypted Backup', extensions: ['meridian-backup', 'json'] }]
+      defaultPath: `onenetwork-mail-backup-${new Date().toISOString().slice(0, 10)}.onenetwork-backup`,
+      filters: [
+        {
+          name: 'OneNetwork Mail Encrypted Backup',
+          extensions: ['onenetwork-backup', 'meridian-backup', 'json']
+        }
+      ]
     });
     if (saveRes.canceled || !saveRes.filePath) {
       return { cancelled: true };
@@ -1724,7 +1729,12 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
 
   ipcMain.handle(IPC_CHANNELS.BACKUP_RESTORE, async (_e, password: string) => {
     const openRes = await dialog.showOpenDialog({
-      filters: [{ name: 'Meridian Encrypted Backup', extensions: ['meridian-backup', 'json'] }],
+      filters: [
+        {
+          name: 'OneNetwork Mail Encrypted Backup',
+          extensions: ['onenetwork-backup', 'meridian-backup', 'json']
+        }
+      ],
       properties: ['openFile']
     });
     if (openRes.canceled || !openRes.filePaths[0]) {
@@ -1770,7 +1780,7 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     const events = deps.calendarsRepo.listAllEvents(calendarId);
     const icsText = exportEventsToIcs(events);
     const saveRes = await dialog.showSaveDialog({
-      defaultPath: 'meridian-calendar.ics',
+      defaultPath: 'onenetwork-mail-calendar.ics',
       filters: [{ name: 'iCalendar', extensions: ['ics'] }]
     });
     if (!saveRes.canceled && saveRes.filePath) {

@@ -47,7 +47,7 @@ export async function checkForAppUpdates(opts: {
   const fetchFn = opts.fetchImpl ?? fetch;
   try {
     const res = await fetchFn(feedUrl, {
-      headers: { Accept: 'application/json', 'User-Agent': `Meridian/${opts.currentVersion}` },
+      headers: { Accept: 'application/json', 'User-Agent': `OneNetworkMail/${opts.currentVersion}` },
       signal: AbortSignal.timeout(10_000)
     });
     if (!res.ok) {

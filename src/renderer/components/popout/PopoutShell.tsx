@@ -126,6 +126,8 @@ export function PopoutShell({ hash }: PopoutShellProps): React.ReactElement {
     await window.meridian?.windowClose?.();
   };
 
+  const isMac = typeof window !== 'undefined' && window.meridian?.platform === 'darwin';
+
   return (
     <div
       className="flex h-screen w-screen flex-col overflow-hidden"
@@ -133,47 +135,51 @@ export function PopoutShell({ hash }: PopoutShellProps): React.ReactElement {
     >
       {/* Frameless Pop-Out Titlebar */}
       <header
-        className="meridian-drag flex h-10 shrink-0 items-center justify-between border-b px-3"
+        className={`meridian-drag flex h-10 shrink-0 items-center justify-between border-b pr-3 ${
+          isMac ? 'pl-20' : 'pl-3'
+        }`}
         style={{ backgroundColor: 'var(--bg-sidebar)' }}
       >
         <div className="flex items-center gap-2 text-xs font-semibold">
-          <span className="flex h-5 w-5 items-center justify-center rounded bg-indigo-600 text-[10px] font-bold text-white">
-            M
+          <span className="flex h-5 w-5 items-center justify-center rounded bg-gradient-to-br from-indigo-600 to-sky-500 text-[9px] font-bold text-white">
+            ON
           </span>
-          <span>{composerToken ? 'Compose — Meridian' : 'Message — Meridian'}</span>
+          <span>{composerToken ? 'Compose — OneNetwork Mail' : 'Message — OneNetwork Mail'}</span>
         </div>
-        <div className="meridian-no-drag flex items-center">
-          <button
-            type="button"
-            aria-label="Minimize window"
-            onClick={() => void window.meridian?.windowMinimize?.()}
-            className="flex h-7 w-8 items-center justify-center rounded text-slate-400 hover:bg-slate-500/15 hover:text-slate-100"
-          >
-            <Minus className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            aria-label={isWindowMaximized ? 'Restore window' : 'Maximize window'}
-            onClick={() => {
-              void window.meridian?.windowToggleMaximize?.().then((maximized) => {
-                if (typeof maximized === 'boolean') {
-                  setWindowMaximized(maximized);
-                }
-              });
-            }}
-            className="flex h-7 w-8 items-center justify-center rounded text-slate-400 hover:bg-slate-500/15 hover:text-slate-100"
-          >
-            {isWindowMaximized ? <Copy className="h-3 w-3" /> : <Square className="h-3 w-3" />}
-          </button>
-          <button
-            type="button"
-            aria-label="Close window"
-            onClick={() => void handleCloseWindow()}
-            className="flex h-7 w-8 items-center justify-center rounded text-slate-400 hover:bg-rose-600 hover:text-white"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
+        {!isMac && (
+          <div className="meridian-no-drag flex items-center">
+            <button
+              type="button"
+              aria-label="Minimize window"
+              onClick={() => void window.meridian?.windowMinimize?.()}
+              className="flex h-7 w-8 items-center justify-center rounded text-slate-400 hover:bg-slate-500/15 hover:text-slate-100"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label={isWindowMaximized ? 'Restore window' : 'Maximize window'}
+              onClick={() => {
+                void window.meridian?.windowToggleMaximize?.().then((maximized) => {
+                  if (typeof maximized === 'boolean') {
+                    setWindowMaximized(maximized);
+                  }
+                });
+              }}
+              className="flex h-7 w-8 items-center justify-center rounded text-slate-400 hover:bg-slate-500/15 hover:text-slate-100"
+            >
+              {isWindowMaximized ? <Copy className="h-3 w-3" /> : <Square className="h-3 w-3" />}
+            </button>
+            <button
+              type="button"
+              aria-label="Close window"
+              onClick={() => void handleCloseWindow()}
+              className="flex h-7 w-8 items-center justify-center rounded text-slate-400 hover:bg-rose-600 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </header>
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
