@@ -1,0 +1,19 @@
+{
+  "name": "OneNetwork Mail",
+  "short_name": "OneNetwork",
+  "description": "Unified Multi-Account Email, Calendar & Tasks for Android and iPhone",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#090d16",
+  "theme_color": "#312e81",
+  "icons": [
+    {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
