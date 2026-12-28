@@ -1642,11 +1642,23 @@ export function SettingsView(): React.ReactElement {
               className="space-y-2 rounded-xl border p-3 text-xs"
               style={{ backgroundColor: 'var(--bg-app)' }}
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-slate-400">Companion URL (open in iPhone Safari or enter in Android app):</span>
-                <code className="rounded bg-slate-800 px-2 py-0.5 font-mono text-sky-300">
-                  {companionStatus.primaryUrl}
-                </code>
+              <div className="space-y-1">
+                <div className="text-slate-400">
+                  Companion URL(s) — open in iPhone Safari or enter in Android app (use your Wi-Fi or Tailscale IP on trusted networks):
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(companionStatus.urls.length > 0
+                    ? companionStatus.urls
+                    : [companionStatus.primaryUrl]
+                  ).map((u) => (
+                    <code
+                      key={u}
+                      className="rounded bg-slate-800 px-2 py-0.5 font-mono text-sky-300"
+                    >
+                      {u}
+                    </code>
+                  ))}
+                </div>
               </div>
               {companionStatus.token && (
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1656,6 +1668,9 @@ export function SettingsView(): React.ReactElement {
                   </code>
                 </div>
               )}
+              <div className="text-[11px] text-amber-300/90">
+                Note: Local LAN Companion traffic uses HTTP unless tunneled over Tailscale/VPN or HTTPS reverse proxy. Only enable on trusted networks.
+              </div>
             </div>
           )}
 

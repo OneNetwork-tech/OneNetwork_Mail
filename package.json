@@ -14,10 +14,10 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "icons": "node scripts/generate-icons.mjs",
-    "package:dir": "npm run build && electron-builder --dir",
-    "package:win": "npm run build && electron-builder --win",
-    "package:linux": "npm run build && electron-builder --linux",
-    "package:mac": "npm run build && electron-builder --mac"
+    "package:dir": "npm run build && npm run build:mobile && electron-builder --dir",
+    "package:win": "npm run build && npm run build:mobile && electron-builder --win",
+    "package:linux": "npm run build && npm run build:mobile && electron-builder --linux",
+    "package:mac": "npm run build && npm run build:mobile && electron-builder --mac"
   },
   "dependencies": {
     "dompurify": "^3.2.4",

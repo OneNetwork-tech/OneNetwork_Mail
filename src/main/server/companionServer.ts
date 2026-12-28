@@ -1,16 +1,18 @@
-import { randomBytes, randomUUID, timingSafeEqual } from 'crypto';
-import { existsSync, readFileSync, statSync } from 'fs';
+import { randomBytes, timingSafeEqual } from 'crypto';
+import { existsSync, readFileSync, realpathSync, statSync } from 'fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http';
 import type { AddressInfo } from 'net';
 import { networkInterfaces } from 'os';
-import { extname, join, resolve, sep } from 'path';
+import { extname, resolve, sep } from 'path';
 import type {
+  CalendarEvent,
   MobileCompanionStatus,
   SaveEventInput,
   SendMailInput,
   TaskInput,
   ThreadListQuery
 } from '../../shared/types';
+import type { MessageFlagPatch } from '../../shared/ipc';
 import { redactAccountForIpc, type AccountsRepo } from '../db/accountsRepo';
 import type { CalendarsRepo } from '../db/calendarsRepo';
 import type { FollowUpsRepo } from '../db/followUpsRepo';
@@ -26,6 +28,39 @@ import type { AppLockService } from '../security/appLock';
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_FAILED_AUTH = 5;
 const AUTH_LOCKOUT_MS = 30_000;
+const MAX_AUTH_FAILURE_TRACKED_IPS = 500;
+const ALLOWED_MOBILE_VIEWS = new Set(['unified_inbox', 'starred', 'sent', 'archive', 'trash']);
+
+function escapePlainTextToHtml(text: string): string {
+  const escaped = text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+  return `<p>${escaped.replace(/\r?\n/g, '<br/>')}</p>`;
+}
+
+function isAllowedCorsOrigin(origin: string, requestHost?: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    if (
+      parsed.protocol === 'capacitor:' ||
+      parsed.protocol === 'ionic:' ||
+      origin === 'http://localhost' ||
+      origin === 'https://localhost' ||
+      /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+    ) {
+      return true;
+    }
+    if (requestHost && (origin === `http://${requestHost}` || origin === `https://${requestHost}`)) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -52,6 +87,8 @@ export interface CompanionServerDeps {
   appVersion?: string;
   onSyncNow: () => Promise<void>;
   onSendMail: (input: SendMailInput) => Promise<{ messageId: string }>;
+  onUpdateThreadFlags?: (threadId: string, patch: MessageFlagPatch) => Promise<void> | void;
+  onSaveEvent?: (input: SaveEventInput) => Promise<CalendarEvent> | CalendarEvent;
   onDataChanged: () => void;
 }
 
@@ -127,7 +164,7 @@ async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
 }
 
 export function generateCompanionToken(): string {
-  return randomBytes(24).toString('base64url');
+  return randomBytes(32).toString('base64url');
 }
 
 export class CompanionSyncServer {
@@ -215,14 +252,12 @@ export class CompanionSyncServer {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
     const origin = req.headers.origin;
-    if (origin) {
+    if (origin && isAllowedCorsOrigin(origin, req.headers.host)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-    } else {
-      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
     }
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
   }
 
   private sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
@@ -231,9 +266,24 @@ export class CompanionSyncServer {
     res.end(JSON.stringify(body));
   }
 
+  private pruneAuthFailures(now: number): void {
+    if (this.authFailures.size < MAX_AUTH_FAILURE_TRACKED_IPS) return;
+    for (const [ip, st] of this.authFailures.entries()) {
+      if (st.lockedUntilMs > 0 && st.lockedUntilMs <= now) {
+        this.authFailures.delete(ip);
+      }
+    }
+    while (this.authFailures.size >= MAX_AUTH_FAILURE_TRACKED_IPS) {
+      const oldestKey = this.authFailures.keys().next().value;
+      if (!oldestKey) break;
+      this.authFailures.delete(oldestKey);
+    }
+  }
+
   private checkAuth(req: IncomingMessage, res: ServerResponse): boolean {
     const clientIp = req.socket.remoteAddress || 'unknown';
     const now = Date.now();
+    this.pruneAuthFailures(now);
     const state = this.authFailures.get(clientIp);
     if (state && state.lockedUntilMs > now) {
       this.sendJson(res, 429, {
@@ -289,37 +339,48 @@ export class CompanionSyncServer {
       return;
     }
 
-    const root = resolve(staticDir);
-    const rel = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
-    let candidate = resolve(root, rel);
+    try {
+      const root = realpathSync(resolve(staticDir));
+      const rel = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
+      let candidate = resolve(root, rel);
 
-    if (candidate !== root && !candidate.startsWith(root + sep)) {
-      res.statusCode = 403;
-      res.end('Forbidden');
-      return;
-    }
+      if (candidate !== root && !candidate.startsWith(root + sep)) {
+        res.statusCode = 403;
+        res.end('Forbidden');
+        return;
+      }
 
-    if (!existsSync(candidate) || statSync(candidate).isDirectory()) {
-      // SPA fallback for client routes only if no file extension
-      if (!extname(rel)) {
-        candidate = resolve(root, 'index.html');
-      } else {
+      if (!existsSync(candidate) || statSync(candidate).isDirectory()) {
+        if (!extname(rel)) {
+          candidate = resolve(root, 'index.html');
+        } else {
+          res.statusCode = 404;
+          res.end('Not Found');
+          return;
+        }
+      }
+
+      if (!existsSync(candidate)) {
         res.statusCode = 404;
         res.end('Not Found');
         return;
       }
-    }
 
-    if (!existsSync(candidate)) {
-      res.statusCode = 404;
-      res.end('Not Found');
-      return;
-    }
+      const realCandidate = realpathSync(candidate);
+      if (realCandidate !== root && !realCandidate.startsWith(root + sep)) {
+        res.statusCode = 403;
+        res.end('Forbidden');
+        return;
+      }
 
-    const ext = extname(candidate).toLowerCase();
-    res.statusCode = 200;
-    res.setHeader('Content-Type', MIME_TYPES[ext] ?? 'application/octet-stream');
-    res.end(readFileSync(candidate));
+      const ext = extname(realCandidate).toLowerCase();
+      res.statusCode = 200;
+      res.setHeader('Content-Type', MIME_TYPES[ext] ?? 'application/octet-stream');
+      res.end(readFileSync(realCandidate));
+    } catch {
+      res.statusCode = 500;
+      res.end('Internal Server Error');
+    }
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -402,8 +463,12 @@ export class CompanionSyncServer {
 
       if (path === '/api/threads' && method === 'GET') {
         const rawView = url.searchParams.get('view') || 'unified_inbox';
+        if (!ALLOWED_MOBILE_VIEWS.has(rawView)) {
+          this.sendJson(res, 400, { error: `Invalid mail view: ${rawView}` });
+          return;
+        }
         const isStarredFilter = rawView === 'starred';
-        const smartView = (isStarredFilter ? 'unified_inbox' : rawView) as ThreadListQuery['smartView'];
+        const smartView = (isStarredFilter ? 'all' : rawView) as ThreadListQuery['smartView'];
         const accountId = url.searchParams.get('accountId') || undefined;
         const search = url.searchParams.get('search') || undefined;
         const threads = search
@@ -412,9 +477,9 @@ export class CompanionSyncServer {
               .listThreads({
                 smartView,
                 accountIds: accountId ? [accountId] : undefined,
-                limit: 120
+                limit: isStarredFilter ? 250 : 120
               })
-              .filter((t) => (!isStarredFilter ? true : t.isStarred));
+              .filter((t) => (!isStarredFilter ? true : t.isStarred && !t.isTrashed));
         this.sendJson(res, 200, threads);
         return;
       }
@@ -422,14 +487,13 @@ export class CompanionSyncServer {
       const threadFlagsMatch = path.match(/^\/api\/threads\/([^/]+)\/flags$/);
       if (threadFlagsMatch && method === 'POST') {
         const threadId = decodeURIComponent(threadFlagsMatch[1]);
-        const patch = await readJsonBody<{
-          isRead?: boolean;
-          isStarred?: boolean;
-          isArchived?: boolean;
-          isTrashed?: boolean;
-        }>(req);
-        this.deps.messagesRepo.updateThreadFlags(threadId, patch);
-        this.deps.onDataChanged();
+        const patch = await readJsonBody<MessageFlagPatch>(req);
+        if (this.deps.onUpdateThreadFlags) {
+          await this.deps.onUpdateThreadFlags(threadId, patch);
+        } else {
+          this.deps.messagesRepo.updateThreadFlags(threadId, patch);
+          this.deps.onDataChanged();
+        }
         this.sendJson(res, 200, { ok: true });
         return;
       }
@@ -441,7 +505,10 @@ export class CompanionSyncServer {
         const rawMsgs = this.deps.messagesRepo.getThreadMessages(threadId);
         const sanitized = rawMsgs.map((m) => {
           const senderTrusted = this.deps.messagesRepo.isSenderTrusted(m.fromEmail);
-          const clean = sanitizeEmailHtml(m.bodyHtml || m.bodyText || '', {
+          const rawHtml = m.bodyHtml?.trim()
+            ? m.bodyHtml
+            : escapePlainTextToHtml(m.bodyText || '');
+          const clean = sanitizeEmailHtml(rawHtml, {
             allowRemoteImages: allowRemote || senderTrusted
           });
           return {
@@ -482,30 +549,12 @@ export class CompanionSyncServer {
           this.sendJson(res, 400, { error: 'title, calendarId, startAt, and endAt are required' });
           return;
         }
-        const saved = this.deps.calendarsRepo.upsertEvent({
-          id: input.id ?? randomUUID(),
-          accountId: input.accountId,
-          calendarId: input.calendarId,
-          remoteUid: null,
-          etag: null,
-          title: input.title.trim(),
-          description: input.description ?? '',
-          location: input.location ?? '',
-          meetingUrl: input.meetingUrl ?? null,
-          startAt: input.startAt,
-          endAt: input.endAt,
-          isAllDay: Boolean(input.isAllDay),
-          timezone: input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC',
-          rrule: input.rrule ?? null,
-          exdates: [],
-          status: 'confirmed',
-          rsvpStatus: 'accepted',
-          attendees: input.attendees ?? [],
-          reminderMinutes: input.reminderMinutes ?? 15,
-          sourceMessageId: input.sourceMessageId ?? null,
-          updatedAt: new Date().toISOString()
-        });
-        this.deps.onDataChanged();
+        const saved = this.deps.onSaveEvent
+          ? await this.deps.onSaveEvent(input)
+          : this.deps.calendarsRepo.saveEventInput(input);
+        if (!this.deps.onSaveEvent) {
+          this.deps.onDataChanged();
+        }
         this.sendJson(res, 200, saved);
         return;
       }

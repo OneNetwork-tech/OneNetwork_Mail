@@ -781,6 +781,80 @@ export async function saveOooConfigWithRemoteSync(
   }
 }
 
+export function updateThreadFlagsWithSync(
+  deps: Pick<
+    IpcDependencies,
+    'messagesRepo' | 'accountsRepo' | 'outboxRepo' | 'syncManager' | 'notifyMailUpdated'
+  >,
+  threadId: string,
+  patch: MessageFlagPatch
+): void {
+  deps.messagesRepo.updateThreadFlags(threadId, patch);
+  const msgs = deps.messagesRepo.getThreadMessages(threadId);
+  const accountId = msgs[0]?.accountId;
+  if (accountId) {
+    deps.accountsRepo.recalculateFolderCounts(accountId);
+    const acc = deps.accountsRepo.getAccount(accountId);
+    if (acc && acc.providerType !== 'demo') {
+      deps.outboxRepo.enqueue({
+        accountId,
+        entityType: 'mail',
+        action: 'flag_update',
+        payload: { threadId, ...patch }
+      });
+      void deps.syncManager.processOutbox();
+    }
+  }
+  deps.notifyMailUpdated();
+}
+
+export function saveCalendarEventWithSync(
+  deps: Pick<
+    IpcDependencies,
+    | 'calendarsRepo'
+    | 'accountsRepo'
+    | 'outboxRepo'
+    | 'mirrorRepo'
+    | 'syncManager'
+    | 'notifyCalendarUpdated'
+  >,
+  input: SaveEventInput
+): CalendarEvent {
+  if (input.id) {
+    const existing = deps.calendarsRepo.getEvent(input.id);
+    if (existing?.mirrorRuleId) {
+      throw new Error('Mirrored Busy events are managed automatically by Privacy Shield.');
+    }
+  }
+  const targetCal = deps.calendarsRepo.getCalendar(input.calendarId);
+  if (targetCal?.readOnly) {
+    throw new Error('Cannot save an event on a read-only calendar.');
+  }
+  const saved = deps.calendarsRepo.saveEventInput(input);
+  const acc = deps.accountsRepo.getAccount(saved.accountId);
+  let shouldFlush = false;
+  if (acc && acc.providerType !== 'demo' && acc.providerType !== 'ics_feed') {
+    deps.outboxRepo.enqueue({
+      accountId: acc.id,
+      entityType: 'event',
+      action: 'upsert_event',
+      payload: { eventId: saved.id, title: saved.title, startAt: saved.startAt, endAt: saved.endAt }
+    });
+    shouldFlush = true;
+  }
+  const mirrorRes = reconcileBusyMirrors({
+    calendarsRepo: deps.calendarsRepo,
+    mirrorRepo: deps.mirrorRepo,
+    accountsRepo: deps.accountsRepo,
+    outboxRepo: deps.outboxRepo
+  });
+  if (shouldFlush || mirrorRes.hasRemoteMutations) {
+    void deps.syncManager.processOutbox();
+  }
+  deps.notifyCalendarUpdated();
+  return saved;
+}
+
 export function registerIpcHandlers(deps: IpcDependencies): void {
   const ipcMain = createLockGatedIpcMain(deps.appLockService);
 
@@ -982,23 +1056,7 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   ipcMain.handle(
     IPC_CHANNELS.MAIL_UPDATE_FLAGS,
     (_e, threadId: string, patch: MessageFlagPatch) => {
-      deps.messagesRepo.updateThreadFlags(threadId, patch);
-      const msgs = deps.messagesRepo.getThreadMessages(threadId);
-      const accountId = msgs[0]?.accountId;
-      if (accountId) {
-        deps.accountsRepo.recalculateFolderCounts(accountId);
-        const acc = deps.accountsRepo.getAccount(accountId);
-        if (acc && acc.providerType !== 'demo') {
-          deps.outboxRepo.enqueue({
-            accountId,
-            entityType: 'mail',
-            action: 'flag_update',
-            payload: { threadId, ...patch }
-          });
-          void deps.syncManager.processOutbox();
-        }
-      }
-      deps.notifyMailUpdated();
+      updateThreadFlagsWithSync(deps, threadId, patch);
     }
   );
 
@@ -1400,41 +1458,9 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     }
   );
 
-  ipcMain.handle(IPC_CHANNELS.CALENDAR_SAVE_EVENT, (_e, input: SaveEventInput) => {
-    if (input.id) {
-      const existing = deps.calendarsRepo.getEvent(input.id);
-      if (existing?.mirrorRuleId) {
-        throw new Error('Mirrored Busy events are managed automatically by Privacy Shield.');
-      }
-    }
-    const targetCal = deps.calendarsRepo.getCalendar(input.calendarId);
-    if (targetCal?.readOnly) {
-      throw new Error('Cannot save an event on a read-only calendar.');
-    }
-    const saved = deps.calendarsRepo.saveEventInput(input);
-    const acc = deps.accountsRepo.getAccount(saved.accountId);
-    let shouldFlush = false;
-    if (acc && acc.providerType !== 'demo' && acc.providerType !== 'ics_feed') {
-      deps.outboxRepo.enqueue({
-        accountId: acc.id,
-        entityType: 'event',
-        action: 'upsert_event',
-        payload: { eventId: saved.id, title: saved.title, startAt: saved.startAt, endAt: saved.endAt }
-      });
-      shouldFlush = true;
-    }
-    const mirrorRes = reconcileBusyMirrors({
-      calendarsRepo: deps.calendarsRepo,
-      mirrorRepo: deps.mirrorRepo,
-      accountsRepo: deps.accountsRepo,
-      outboxRepo: deps.outboxRepo
-    });
-    if (shouldFlush || mirrorRes.hasRemoteMutations) {
-      void deps.syncManager.processOutbox();
-    }
-    deps.notifyCalendarUpdated();
-    return saved;
-  });
+  ipcMain.handle(IPC_CHANNELS.CALENDAR_SAVE_EVENT, (_e, input: SaveEventInput) =>
+    saveCalendarEventWithSync(deps, input)
+  );
 
   ipcMain.handle(IPC_CHANNELS.CALENDAR_DELETE_EVENT, (_e, eventId: string) => {
     const res = deleteEventSafely(deps, eventId);

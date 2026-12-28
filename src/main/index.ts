@@ -35,7 +35,12 @@ import { MicrosoftProvider } from './providers/microsoftProvider';
 import type { ProviderAdapter } from './providers/types';
 import { SyncManager } from './sync/syncManager';
 import { CompanionSyncServer, generateCompanionToken } from './server/companionServer';
-import { dispatchSendMail, registerIpcHandlers } from './ipc/handlers';
+import {
+  dispatchSendMail,
+  registerIpcHandlers,
+  saveCalendarEventWithSync,
+  updateThreadFlagsWithSync
+} from './ipc/handlers';
 import { createAppTray } from './tray';
 
 app.setAppUserModelId('com.onenetwork.mail');
@@ -377,6 +382,31 @@ if (!gotSingleInstanceLock) {
           },
           payload
         ),
+      onUpdateThreadFlags: (threadId, patch) => {
+        updateThreadFlagsWithSync(
+          {
+            messagesRepo,
+            accountsRepo,
+            outboxRepo,
+            syncManager,
+            notifyMailUpdated: () => broadcast(IPC_EVENTS.MAIL_UPDATED)
+          },
+          threadId,
+          patch
+        );
+      },
+      onSaveEvent: (input) =>
+        saveCalendarEventWithSync(
+          {
+            calendarsRepo,
+            accountsRepo,
+            outboxRepo,
+            mirrorRepo,
+            syncManager,
+            notifyCalendarUpdated: () => broadcast(IPC_EVENTS.CALENDAR_UPDATED)
+          },
+          input
+        ),
       onDataChanged: () => {
         broadcast(IPC_EVENTS.MAIL_UPDATED);
         broadcast(IPC_EVENTS.CALENDAR_UPDATED);
@@ -481,20 +511,24 @@ if (!gotSingleInstanceLock) {
 
     const initialSettings = settingsRepo.getSettings();
     if (initialSettings.mobileCompanionEnabled) {
-      let token = settingsRepo.getCompanionToken();
-      if (!token) {
-        token = generateCompanionToken();
-        settingsRepo.setCompanionToken(token);
+      try {
+        let token = settingsRepo.getCompanionToken();
+        if (!token) {
+          token = generateCompanionToken();
+          settingsRepo.setCompanionToken(token);
+        }
+        void companionServer
+          .start({
+            host: '0.0.0.0',
+            port: initialSettings.mobileCompanionPort ?? 3847,
+            token
+          })
+          .catch(() => {
+            // Ignore port collision on startup; user can change port in Settings
+          });
+      } catch {
+        // Ignore if safeStorage is unavailable on startup
       }
-      void companionServer
-        .start({
-          host: '0.0.0.0',
-          port: initialSettings.mobileCompanionPort ?? 3847,
-          token
-        })
-        .catch(() => {
-          // Ignore port collision on startup; user can change port in Settings
-        });
     }
 
     app.on('activate', () => {

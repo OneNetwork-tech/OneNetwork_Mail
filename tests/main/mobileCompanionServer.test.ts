@@ -158,4 +158,107 @@ describe('OneNetwork Mail Mobile Companion Sync Server (Task 1)', () => {
     });
     expect(throttled.status).toBe(429);
   });
+
+  it('delegates flag/event mutations to outbox-backed hooks, restricts CORS origins, and allowlists thread views (Review Critical #1, Important #3, #5)', async () => {
+    const accountsRepo = new AccountsRepo(db);
+    const messagesRepo = new MessagesRepo(db);
+    const calendarsRepo = new CalendarsRepo(db);
+    const tasksRepo = new TasksRepo(db);
+    const followUpsRepo = new FollowUpsRepo(db);
+    const settingsRepo = new SettingsRepo(db);
+    const appLockService = new AppLockService(settingsRepo);
+    seedDemoWorkspace({ accountsRepo, messagesRepo, calendarsRepo });
+
+    const flagSpy = vi.fn(async () => {});
+    const eventSpy = vi.fn(async (input) => ({
+      id: 'ev-synced-1',
+      accountId: input.accountId,
+      calendarId: input.calendarId,
+      remoteUid: null,
+      etag: null,
+      title: input.title,
+      description: '',
+      location: '',
+      meetingUrl: null,
+      startAt: input.startAt,
+      endAt: input.endAt,
+      isAllDay: false,
+      timezone: 'UTC',
+      rrule: null,
+      exdates: [],
+      status: 'confirmed' as const,
+      rsvpStatus: 'accepted' as const,
+      attendees: [],
+      reminderMinutes: 15,
+      sourceMessageId: null,
+      updatedAt: new Date().toISOString()
+    }));
+
+    server = new CompanionSyncServer({
+      accountsRepo,
+      messagesRepo,
+      calendarsRepo,
+      tasksRepo,
+      followUpsRepo,
+      settingsRepo,
+      appLockService,
+      staticDir,
+      onSyncNow: async () => {},
+      onSendMail: async () => ({ messageId: 'm-1' }),
+      onUpdateThreadFlags: flagSpy,
+      onSaveEvent: eventSpy,
+      onDataChanged: () => {}
+    });
+
+    const st = await server.start({ host: '127.0.0.1', port: 0, token: 'TokenReview1234567890' });
+    const baseUrl = `http://127.0.0.1:${st.port}`;
+
+    // Arbitrary evil origin must NOT be reflected in Access-Control-Allow-Origin
+    const evilOriginRes = await fetch(`${baseUrl}/api/health`, {
+      headers: { Origin: 'https://evil-site.example' }
+    });
+    expect(evilOriginRes.headers.get('access-control-allow-origin')).toBeNull();
+
+    // Capacitor origin IS allowed
+    const capOriginRes = await fetch(`${baseUrl}/api/health`, {
+      headers: { Origin: 'capacitor://localhost' }
+    });
+    expect(capOriginRes.headers.get('access-control-allow-origin')).toBe('capacitor://localhost');
+
+    // Invalid view param must be rejected with 400 (cannot leak Trash/Drafts)
+    const badView = await fetch(`${baseUrl}/api/threads?view=invalid_view`, {
+      headers: { Authorization: 'Bearer TokenReview1234567890' }
+    });
+    expect(badView.status).toBe(400);
+
+    // Flag mutation and event creation must delegate to outbox-backed callbacks
+    const flagRes = await fetch(`${baseUrl}/api/threads/t-1/flags`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer TokenReview1234567890',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ isArchived: true })
+    });
+    expect(flagRes.status).toBe(200);
+    expect(flagSpy).toHaveBeenCalledWith('t-1', { isArchived: true });
+
+    const cal = calendarsRepo.listCalendars()[0];
+    const evRes = await fetch(`${baseUrl}/api/events`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer TokenReview1234567890',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        accountId: cal.accountId,
+        calendarId: cal.id,
+        title: 'Synced Mobile Event',
+        startAt: new Date().toISOString(),
+        endAt: new Date(Date.now() + 3600_000).toISOString()
+      })
+    });
+    expect(evRes.status).toBe(200);
+    expect(eventSpy).toHaveBeenCalledTimes(1);
+  });
 });

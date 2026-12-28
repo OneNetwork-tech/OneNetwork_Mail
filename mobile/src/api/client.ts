@@ -352,9 +352,34 @@ export function savePairing(config: PairingConfig | null): void {
   }
 }
 
+export function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export class MobileApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number
+  ) {
+    super(message);
+    this.name = 'MobileApiError';
+  }
+}
+
 export function normalizeServerUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
-  if (!/^https?:\/\//i.test(trimmed)) {
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Enter a valid Server URL (e.g. http://192.168.1.20:3847)');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Server URL must start with http:// or https://');
   }
   return trimmed;
@@ -406,23 +431,38 @@ export class MobileClient {
     if (!this.pairing) {
       throw new Error('Not paired with Companion Server');
     }
-    const res = await this.fetchFn(`${this.pairing.serverUrl}${path}`, {
-      ...init,
-      headers: {
-        Authorization: `Bearer ${this.pairing.token}`,
-        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-        ...(init?.headers as Record<string, string> | undefined)
-      }
-    });
+    let res: Response;
+    try {
+      res = await this.fetchFn(`${this.pairing.serverUrl}${path}`, {
+        ...init,
+        headers: {
+          Authorization: `Bearer ${this.pairing.token}`,
+          ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+          ...(init?.headers as Record<string, string> | undefined)
+        }
+      });
+    } catch {
+      throw new MobileApiError(
+        'Cannot reach OneNetwork Mail Desktop. Check Wi-Fi/VPN and ensure Mobile Companion is running.',
+        0
+      );
+    }
     if (!res.ok) {
-      let errText = `HTTP ${res.status}`;
+      let errText =
+        res.status === 401
+          ? 'Pairing token expired or invalid — re-pair in Settings.'
+          : res.status === 423
+            ? 'OneNetwork Mail Desktop is locked — unlock it on desktop first.'
+            : res.status === 429
+              ? 'Too many failed attempts — wait 30 seconds and try again.'
+              : `HTTP ${res.status}`;
       try {
         const errBody = (await res.json()) as { error?: string };
         if (errBody.error) errText = errBody.error;
       } catch {
         // Ignore non-JSON error
       }
-      throw new Error(errText);
+      throw new MobileApiError(errText, res.status);
     }
     return (await res.json()) as T;
   }
@@ -437,8 +477,9 @@ export class MobileClient {
     this.pairing = { serverUrl: cleanUrl, token: cleanToken };
     try {
       await this.remoteFetch<{ ok: boolean }>('/api/pair', { method: 'POST' });
+      const data = await this.bootstrap();
       savePairing(this.pairing);
-      return await this.bootstrap();
+      return data;
     } catch (err) {
       this.pairing = prev;
       throw err;
@@ -486,7 +527,12 @@ export class MobileClient {
       if (opts.view === 'starred') return t.isStarred && !t.isTrashed;
       if (opts.view === 'archive') return t.isArchived && !t.isTrashed;
       if (opts.view === 'trash') return t.isTrashed;
-      if (opts.view === 'sent') return t.threadId.startsWith('local-sent-');
+      if (opts.view === 'sent') {
+        return (
+          t.threadId.startsWith('local-sent-') ||
+          (local.messagesByThread[t.threadId] ?? []).some((m) => m.folderId === 'sent')
+        );
+      }
       return !t.isArchived && !t.isTrashed;
     });
   }
@@ -536,6 +582,7 @@ export class MobileClient {
     const id = `local-sent-${Date.now()}`;
     const now = new Date().toISOString();
     const acc = local.accounts.find((a) => a.id === input.accountId) ?? local.accounts[0];
+    const safeHtml = input.bodyHtml || `<p>${escapeHtml(input.bodyText).replace(/\r?\n/g, '<br/>')}</p>`;
     const msg: SanitizedMessage = {
       id,
       accountId: acc.id,
@@ -551,8 +598,8 @@ export class MobileClient {
       bcc: input.bcc ?? [],
       snippet: input.bodyText.slice(0, 120),
       bodyText: input.bodyText,
-      bodyHtml: input.bodyHtml || `<p>${input.bodyText}</p>`,
-      sanitizedHtml: input.bodyHtml || `<p>${input.bodyText}</p>`,
+      bodyHtml: safeHtml,
+      sanitizedHtml: safeHtml,
       blockedRemoteCount: 0,
       senderTrusted: true,
       attachments: [],
@@ -572,7 +619,17 @@ export class MobileClient {
     };
     const tid = msg.threadId;
     local.messagesByThread[tid] = [...(local.messagesByThread[tid] ?? []), msg];
-    if (!local.threads.some((t) => t.threadId === tid)) {
+    const existingIdx = local.threads.findIndex((t) => t.threadId === tid);
+    if (existingIdx >= 0) {
+      const existing = local.threads[existingIdx];
+      local.threads[existingIdx] = {
+        ...existing,
+        snippet: msg.snippet,
+        latestDate: now,
+        messageCount: local.messagesByThread[tid].length,
+        latestMessageId: id
+      };
+    } else {
       local.threads.unshift({
         threadId: tid,
         accountId: acc.id,

@@ -6,7 +6,7 @@ import { installMockMeridian } from './mockMeridian';
 import { useAppStore } from '../../src/renderer/store/appStore';
 import { SettingsView } from '../../src/renderer/components/settings/SettingsView';
 import { MobileApp } from '../../mobile/src/App';
-import { resetMobileMemoryStorage } from '../../mobile/src/api/client';
+import { loadSavedPairing, resetMobileMemoryStorage } from '../../mobile/src/api/client';
 
 describe('OneNetwork Mail Mobile App & Desktop Companion Pairing UI (Task 2)', () => {
   beforeEach(() => {
@@ -158,5 +158,43 @@ describe('OneNetwork Mail Mobile App & Desktop Companion Pairing UI (Task 2)', (
 
     await user.click(screen.getByRole('button', { name: /stop mobile companion/i }));
     expect(api.stopCompanionServer).toHaveBeenCalled();
+  });
+
+  it('surfaces 423 Locked errors across tabs, does not save failed pairing on bootstrap error, and escapes HTML in composed mail (Review Important #1, #2, #7)', async () => {
+    // 1. If /api/pair succeeds but /api/bootstrap returns 423 Locked, pairing must NOT persist
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/pair')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'OneNetwork Mail desktop is locked.' }), {
+        status: 423
+      });
+    });
+
+    const user = userEvent.setup();
+    render(<MobileApp fetchImpl={fetchMock as unknown as typeof fetch} />);
+
+    await user.click(screen.getByRole('tab', { name: /settings/i }));
+    await user.type(screen.getByLabelText(/companion server url/i), 'http://192.168.1.20:3847');
+    await user.type(screen.getByLabelText(/pairing token/i), 'valid-token');
+    await user.click(screen.getByRole('button', { name: /connect to desktop/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/locked/i);
+    // Must remain unpaired and NOT persist failed pairing when bootstrap fails
+    expect(loadSavedPairing()).toBeNull();
+    expect(screen.getByText(/standalone mode/i)).toBeInTheDocument();
+
+    // 2. Composing plain text with & and <> in standalone mode preserves escaped characters safely
+    await user.click(screen.getByRole('tab', { name: /mail/i }));
+    await user.click(screen.getByRole('button', { name: /compose email/i }));
+    await user.type(screen.getByLabelText(/^to$/i), 'bob@example.com');
+    await user.type(screen.getByLabelText(/^subject$/i), 'Escaping Check');
+    await user.type(screen.getByLabelText(/^message$/i), 'A & B <bob@example.com>');
+    await user.click(screen.getByRole('button', { name: /^send$/i }));
+
+    await user.click(screen.getByRole('button', { name: /^sent$/i }));
+    await user.click(await screen.findByText('Escaping Check'));
+    expect(await screen.findByText(/A & B <bob@example\.com>/)).toBeInTheDocument();
   });
 });

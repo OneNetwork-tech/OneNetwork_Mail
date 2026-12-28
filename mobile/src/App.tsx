@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import DOMPurify from 'dompurify';
 import {
   Archive,
@@ -30,7 +30,31 @@ import type {
   SanitizedMessage,
   ThreadSummary
 } from '../../src/shared/types';
-import { MobileClient, type MobileBootstrapData, type MobileMailFilter } from './api/client';
+import {
+  escapeHtml,
+  MobileClient,
+  type MobileBootstrapData,
+  type MobileMailFilter
+} from './api/client';
+
+function formatLocalDateTimeInput(date: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours()
+  )}:${pad(date.getMinutes())}`;
+}
+
+function sanitizeMobileHtml(rawHtml?: string | null, fallbackText?: string | null): string {
+  const source = rawHtml?.trim()
+    ? rawHtml
+    : `<p>${escapeHtml(fallbackText || '').replace(/\r?\n/g, '<br/>')}</p>`;
+  const clean = DOMPurify.sanitize(source, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ['style', 'form', 'iframe', 'object', 'embed', 'video', 'audio'],
+    ADD_ATTR: ['target', 'rel']
+  });
+  return clean.replace(/<a\s+/gi, '<a target="_blank" rel="noopener noreferrer" ');
+}
 
 type MobileTab = 'briefing' | 'mail' | 'calendar' | 'tasks' | 'settings';
 
@@ -67,6 +91,7 @@ export function MobileApp({ fetchImpl }: MobileAppProps = {}): React.ReactElemen
 
   // Composer sheet
   const [composeOpen, setComposeOpen] = useState(false);
+  const [composeAccountId, setComposeAccountId] = useState<string>('');
   const [composeTo, setComposeTo] = useState('');
   const [composeSubject, setComposeSubject] = useState('');
   const [composeBody, setComposeBody] = useState('');
@@ -80,7 +105,7 @@ export function MobileApp({ fetchImpl }: MobileAppProps = {}): React.ReactElemen
     const d = new Date();
     d.setMinutes(0, 0, 0);
     d.setHours(d.getHours() + 1);
-    return d.toISOString().slice(0, 16);
+    return formatLocalDateTimeInput(d);
   });
 
   // Tasks quick-add
@@ -93,32 +118,75 @@ export function MobileApp({ fetchImpl }: MobileAppProps = {}): React.ReactElemen
   const [pairingToken, setPairingToken] = useState(savedPair?.token ?? '');
   const [pairStatus, setPairStatus] = useState<string | null>(null);
   const [pairError, setPairError] = useState<string | null>(null);
+  const [apiError, setApiError] = useState<string | null>(null);
   const [paired, setPaired] = useState(client.isPaired());
+  const threadRequestSeq = useRef(0);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
   }, []);
 
+  const refreshThreadsOnly = useCallback(
+    async (view: MobileMailFilter, query: string) => {
+      const seq = ++threadRequestSeq.current;
+      try {
+        const list = await client.listThreads({ view, search: query.trim() || undefined });
+        if (seq === threadRequestSeq.current) {
+          setThreads(list);
+          setApiError(null);
+        }
+      } catch (err) {
+        if (seq === threadRequestSeq.current) {
+          setApiError(err instanceof Error ? err.message : String(err));
+        }
+      }
+    },
+    [client]
+  );
+
   const refreshAll = useCallback(async () => {
     setSyncing(true);
     try {
       const boot = await client.bootstrap();
       setData(boot);
-      const list = await client.listThreads({ view: mailView, search: searchText || undefined });
-      setThreads(list);
       setPaired(client.isPaired());
-      setPairError(null);
+      setApiError(null);
+      await refreshThreadsOnly(mailView, searchText);
     } catch (err) {
-      setPairError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setApiError(msg);
+      setPairError(msg);
     } finally {
       setSyncing(false);
     }
-  }, [client, mailView, searchText]);
+  }, [client, mailView, searchText, refreshThreadsOnly]);
 
+  // Initial bootstrap once
   useEffect(() => {
-    void refreshAll();
-  }, [refreshAll]);
+    void (async () => {
+      setSyncing(true);
+      try {
+        const boot = await client.bootstrap();
+        setData(boot);
+        setThreads(boot.threads);
+        setPaired(client.isPaired());
+        setApiError(null);
+      } catch (err) {
+        setApiError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSyncing(false);
+      }
+    })();
+  }, [client]);
+
+  // Debounced thread list refresh on filter/search changes without re-running full bootstrap
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void refreshThreadsOnly(mailView, searchText);
+    }, searchText ? 220 : 0);
+    return () => clearTimeout(timer);
+  }, [mailView, searchText, refreshThreadsOnly]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -126,42 +194,59 @@ export function MobileApp({ fetchImpl }: MobileAppProps = {}): React.ReactElemen
 
   const openThread = async (thread: ThreadSummary): Promise<void> => {
     setActiveThread(thread);
-    const msgs = await client.getThread(thread.threadId);
-    setActiveMessages(msgs);
-    if (thread.unreadCount > 0) {
-      await client.updateThreadFlags(thread.threadId, { isRead: true });
-      setThreads((prev) =>
-        prev.map((t) => (t.threadId === thread.threadId ? { ...t, unreadCount: 0 } : t))
-      );
+    try {
+      const msgs = await client.getThread(thread.threadId);
+      setActiveMessages(msgs);
+      if (thread.unreadCount > 0) {
+        await client.updateThreadFlags(thread.threadId, { isRead: true });
+        setThreads((prev) =>
+          prev.map((t) => (t.threadId === thread.threadId ? { ...t, unreadCount: 0 } : t))
+        );
+      }
+      setApiError(null);
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Failed to open thread');
     }
   };
 
   const handleArchiveActive = async (): Promise<void> => {
     if (!activeThread) return;
-    await client.updateThreadFlags(activeThread.threadId, { isArchived: true });
-    setActiveThread(null);
-    setActiveMessages([]);
-    await refreshAll();
-    showToast('Thread archived');
+    try {
+      await client.updateThreadFlags(activeThread.threadId, { isArchived: true });
+      setActiveThread(null);
+      setActiveMessages([]);
+      await refreshAll();
+      showToast('Thread archived');
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Failed to archive thread');
+    }
   };
 
   const handleTrashActive = async (): Promise<void> => {
     if (!activeThread) return;
-    await client.updateThreadFlags(activeThread.threadId, { isTrashed: true });
-    setActiveThread(null);
-    setActiveMessages([]);
-    await refreshAll();
-    showToast('Moved to Trash');
+    try {
+      await client.updateThreadFlags(activeThread.threadId, { isTrashed: true });
+      setActiveThread(null);
+      setActiveMessages([]);
+      await refreshAll();
+      showToast('Moved to Trash');
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Failed to move to trash');
+    }
   };
 
   const handleToggleStar = async (thread: ThreadSummary): Promise<void> => {
     const next = !thread.isStarred;
-    await client.updateThreadFlags(thread.threadId, { isStarred: next });
-    setThreads((prev) =>
-      prev.map((t) => (t.threadId === thread.threadId ? { ...t, isStarred: next } : t))
-    );
-    if (activeThread?.threadId === thread.threadId) {
-      setActiveThread({ ...activeThread, isStarred: next });
+    try {
+      await client.updateThreadFlags(thread.threadId, { isStarred: next });
+      setThreads((prev) =>
+        prev.map((t) => (t.threadId === thread.threadId ? { ...t, isStarred: next } : t))
+      );
+      if (activeThread?.threadId === thread.threadId) {
+        setActiveThread({ ...activeThread, isStarred: next });
+      }
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Failed to update star');
     }
   };
 
@@ -173,22 +258,27 @@ export function MobileApp({ fetchImpl }: MobileAppProps = {}): React.ReactElemen
       .filter(Boolean)
       .map((email) => ({ email }));
     if (toList.length === 0) return;
-    const defaultAccId = data?.accounts[0]?.id ?? 'local-work';
-    await client.sendMail({
-      accountId: defaultAccId,
-      to: toList,
-      subject: composeSubject.trim() || '(No Subject)',
-      bodyText: composeBody,
-      bodyHtml: `<p>${composeBody.replace(/</g, '&lt;').replace(/\n/g, '<br/>')}</p>`,
-      inReplyToThreadId: composeReplyThreadId
-    });
-    setComposeOpen(false);
-    setComposeTo('');
-    setComposeSubject('');
-    setComposeBody('');
-    setComposeReplyThreadId(undefined);
-    await refreshAll();
-    showToast('Email sent');
+    const defaultAccId = composeAccountId || data?.accounts[0]?.id || 'local-work';
+    try {
+      await client.sendMail({
+        accountId: defaultAccId,
+        to: toList,
+        subject: composeSubject.trim() || '(No Subject)',
+        bodyText: composeBody,
+        bodyHtml: `<p>${escapeHtml(composeBody).replace(/\r?\n/g, '<br/>')}</p>`,
+        inReplyToThreadId: composeReplyThreadId
+      });
+      setComposeOpen(false);
+      setComposeTo('');
+      setComposeSubject('');
+      setComposeBody('');
+      setComposeAccountId('');
+      setComposeReplyThreadId(undefined);
+      await refreshAll();
+      showToast('Email sent');
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Failed to send email');
+    }
   };
 
   const handleCreateEvent = async (e: React.FormEvent): Promise<void> => {
@@ -197,29 +287,41 @@ export function MobileApp({ fetchImpl }: MobileAppProps = {}): React.ReactElemen
     const cal = data?.calendars.find((c) => !c.readOnly) ?? data?.calendars[0];
     if (!cal) return;
     const startDate = new Date(eventStart);
+    if (Number.isNaN(startDate.getTime())) {
+      setApiError('Please choose a valid event date and time.');
+      return;
+    }
     const endDate = new Date(startDate.getTime() + 60 * 60 * 1000);
-    await client.saveEvent({
-      accountId: cal.accountId,
-      calendarId: cal.id,
-      title: eventTitle.trim(),
-      location: eventLocation.trim(),
-      startAt: startDate.toISOString(),
-      endAt: endDate.toISOString(),
-      isAllDay: false
-    });
-    setEventOpen(false);
-    setEventTitle('');
-    setEventLocation('');
-    await refreshAll();
-    showToast('Event added');
+    try {
+      await client.saveEvent({
+        accountId: cal.accountId,
+        calendarId: cal.id,
+        title: eventTitle.trim(),
+        location: eventLocation.trim(),
+        startAt: startDate.toISOString(),
+        endAt: endDate.toISOString(),
+        isAllDay: false
+      });
+      setEventOpen(false);
+      setEventTitle('');
+      setEventLocation('');
+      await refreshAll();
+      showToast('Event added');
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Failed to create event');
+    }
   };
 
   const handleAddTask = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
     if (!newTaskTitle.trim()) return;
-    await client.saveTask({ title: newTaskTitle.trim(), priority: newTaskPriority });
-    setNewTaskTitle('');
-    await refreshAll();
+    try {
+      await client.saveTask({ title: newTaskTitle.trim(), priority: newTaskPriority });
+      setNewTaskTitle('');
+      await refreshAll();
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Failed to save task');
+    }
   };
 
   const handlePairConnect = async (e: React.FormEvent): Promise<void> => {
@@ -228,19 +330,29 @@ export function MobileApp({ fetchImpl }: MobileAppProps = {}): React.ReactElemen
     setPairStatus(null);
     try {
       const boot = await client.pair(serverUrl, pairingToken);
+      setActiveThread(null);
+      setActiveMessages([]);
+      setMailView('unified_inbox');
+      setSearchText('');
       setData(boot);
       setThreads(boot.threads);
       setPaired(true);
+      setApiError(null);
       setPairStatus('Connected to Desktop Companion Server!');
       showToast('Paired with OneNetwork Mail Desktop');
     } catch (err) {
-      setPairError(err instanceof Error ? err.message : 'Failed to connect');
+      const msg = err instanceof Error ? err.message : 'Failed to connect';
+      setPairError(msg);
+      setApiError(msg);
     }
   };
 
   const handleDisconnect = async (): Promise<void> => {
     client.disconnect();
     setPaired(false);
+    setActiveThread(null);
+    setActiveMessages([]);
+    setApiError(null);
     setPairStatus('Switched to Standalone Local Mode.');
     await refreshAll();
   };
@@ -281,9 +393,13 @@ export function MobileApp({ fetchImpl }: MobileAppProps = {}): React.ReactElemen
           type="button"
           aria-label="Sync now"
           onClick={async () => {
-            await client.syncNow();
-            await refreshAll();
-            showToast('Synced');
+            try {
+              await client.syncNow();
+              await refreshAll();
+              showToast('Synced');
+            } catch (err) {
+              setApiError(err instanceof Error ? err.message : 'Sync failed');
+            }
           }}
           className="flex h-9 w-9 items-center justify-center rounded-xl border text-slate-400 active:scale-95"
           style={{ borderColor: 'var(--m-border)' }}
@@ -291,6 +407,34 @@ export function MobileApp({ fetchImpl }: MobileAppProps = {}): React.ReactElemen
           <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin text-indigo-400' : ''}`} />
         </button>
       </header>
+
+      {apiError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/15 px-4 py-2 text-xs text-rose-200"
+        >
+          <span className="truncate">{apiError}</span>
+          <div className="flex shrink-0 items-center gap-2">
+            {activeTab !== 'settings' && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('settings')}
+                className="rounded bg-rose-500/30 px-2 py-0.5 font-semibold text-white"
+              >
+                Settings
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="Dismiss error"
+              onClick={() => setApiError(null)}
+              className="text-rose-200"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Scrollable Content */}
       <main className="relative flex-1 overflow-y-auto px-4 py-3">
@@ -491,6 +635,7 @@ export function MobileApp({ fetchImpl }: MobileAppProps = {}): React.ReactElemen
                   aria-label="Reply"
                   onClick={() => {
                     const last = activeMessages[activeMessages.length - 1];
+                    setComposeAccountId(activeThread.accountId);
                     setComposeTo(last?.fromEmail || '');
                     setComposeSubject(
                       activeThread.subject.startsWith('Re:')
@@ -543,7 +688,7 @@ export function MobileApp({ fetchImpl }: MobileAppProps = {}): React.ReactElemen
                 <div
                   className="prose prose-invert mt-3 max-w-none text-sm leading-relaxed"
                   dangerouslySetInnerHTML={{
-                    __html: DOMPurify.sanitize(m.sanitizedHtml || m.bodyText || '')
+                    __html: sanitizeMobileHtml(m.sanitizedHtml, m.bodyText)
                   }}
                 />
               </article>
@@ -639,8 +784,12 @@ export function MobileApp({ fetchImpl }: MobileAppProps = {}): React.ReactElemen
                   <button
                     type="button"
                     onClick={async () => {
-                      await client.toggleTask(task.id);
-                      await refreshAll();
+                      try {
+                        await client.toggleTask(task.id);
+                        await refreshAll();
+                      } catch (err) {
+                        setApiError(err instanceof Error ? err.message : 'Failed to update task');
+                      }
                     }}
                     className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                   >
@@ -661,8 +810,12 @@ export function MobileApp({ fetchImpl }: MobileAppProps = {}): React.ReactElemen
                     type="button"
                     aria-label={`Delete task ${task.title}`}
                     onClick={async () => {
-                      await client.deleteTask(task.id);
-                      await refreshAll();
+                      try {
+                        await client.deleteTask(task.id);
+                        await refreshAll();
+                      } catch (err) {
+                        setApiError(err instanceof Error ? err.message : 'Failed to delete task');
+                      }
                     }}
                     className="p-1.5 text-slate-400 hover:text-rose-400"
                   >
