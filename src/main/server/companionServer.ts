@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from 'crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import { existsSync, readFileSync, statSync } from 'fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http';
 import type { AddressInfo } from 'net';
@@ -9,7 +9,7 @@ import type {
   SaveEventInput,
   SendMailInput,
   TaskInput,
-  ThreadSmartView
+  ThreadListQuery
 } from '../../shared/types';
 import { redactAccountForIpc, type AccountsRepo } from '../db/accountsRepo';
 import type { CalendarsRepo } from '../db/calendarsRepo';
@@ -401,16 +401,20 @@ export class CompanionSyncServer {
       }
 
       if (path === '/api/threads' && method === 'GET') {
-        const smartView = (url.searchParams.get('view') || 'unified_inbox') as ThreadSmartView;
+        const rawView = url.searchParams.get('view') || 'unified_inbox';
+        const isStarredFilter = rawView === 'starred';
+        const smartView = (isStarredFilter ? 'unified_inbox' : rawView) as ThreadListQuery['smartView'];
         const accountId = url.searchParams.get('accountId') || undefined;
         const search = url.searchParams.get('search') || undefined;
         const threads = search
           ? this.deps.messagesRepo.searchMessages(search, accountId ? { accountIds: [accountId] } : undefined)
-          : this.deps.messagesRepo.listThreads({
-              smartView,
-              accountId,
-              limit: 80
-            });
+          : this.deps.messagesRepo
+              .listThreads({
+                smartView,
+                accountIds: accountId ? [accountId] : undefined,
+                limit: 120
+              })
+              .filter((t) => (!isStarredFilter ? true : t.isStarred));
         this.sendJson(res, 200, threads);
         return;
       }
@@ -478,7 +482,29 @@ export class CompanionSyncServer {
           this.sendJson(res, 400, { error: 'title, calendarId, startAt, and endAt are required' });
           return;
         }
-        const saved = this.deps.calendarsRepo.saveEvent(input);
+        const saved = this.deps.calendarsRepo.upsertEvent({
+          id: input.id ?? randomUUID(),
+          accountId: input.accountId,
+          calendarId: input.calendarId,
+          remoteUid: null,
+          etag: null,
+          title: input.title.trim(),
+          description: input.description ?? '',
+          location: input.location ?? '',
+          meetingUrl: input.meetingUrl ?? null,
+          startAt: input.startAt,
+          endAt: input.endAt,
+          isAllDay: Boolean(input.isAllDay),
+          timezone: input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC',
+          rrule: input.rrule ?? null,
+          exdates: [],
+          status: 'confirmed',
+          rsvpStatus: 'accepted',
+          attendees: input.attendees ?? [],
+          reminderMinutes: input.reminderMinutes ?? 15,
+          sourceMessageId: input.sourceMessageId ?? null,
+          updatedAt: new Date().toISOString()
+        });
         this.deps.onDataChanged();
         this.sendJson(res, 200, saved);
         return;

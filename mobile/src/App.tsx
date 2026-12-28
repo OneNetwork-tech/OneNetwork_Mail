@@ -28,10 +28,9 @@ import {
 } from 'lucide-react';
 import type {
   SanitizedMessage,
-  ThreadSmartView,
   ThreadSummary
-} from '../../../src/shared/types';
-import { MobileClient, type MobileBootstrapData } from './api/client';
+} from '../../src/shared/types';
+import { MobileClient, type MobileBootstrapData, type MobileMailFilter } from './api/client';
 
 type MobileTab = 'briefing' | 'mail' | 'calendar' | 'tasks' | 'settings';
 
@@ -58,7 +57,7 @@ export function MobileApp({ fetchImpl }: MobileAppProps = {}): React.ReactElemen
   const [activeTab, setActiveTab] = useState<MobileTab>('mail');
   const [data, setData] = useState<MobileBootstrapData | null>(null);
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
-  const [mailView, setMailView] = useState<ThreadSmartView>('unified_inbox');
+  const [mailView, setMailView] = useState<MobileMailFilter>('unified_inbox');
   const [searchText, setSearchText] = useState('');
   const [activeThread, setActiveThread] = useState<ThreadSummary | null>(null);
   const [activeMessages, setActiveMessages] = useState<SanitizedMessage[]>([]);
@@ -374,7 +373,7 @@ export function MobileApp({ fetchImpl }: MobileAppProps = {}): React.ReactElemen
                   ['starred', 'Starred'],
                   ['sent', 'Sent'],
                   ['archive', 'Archive']
-                ] as Array<[ThreadSmartView, string]>
+                ] as Array<[MobileMailFilter, string]>
               ).map(([view, label]) => (
                 <button
                   key={view}

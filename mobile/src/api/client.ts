@@ -8,9 +8,10 @@ import type {
   SendMailInput,
   TaskInput,
   TaskItem,
-  ThreadSmartView,
   ThreadSummary
 } from '../../../src/shared/types';
+
+export type MobileMailFilter = 'unified_inbox' | 'starred' | 'sent' | 'archive' | 'trash';
 
 export interface MobileBootstrapData {
   accounts: Account[];
@@ -88,11 +89,14 @@ function createInitialLocalWorkspace(): LocalWorkspaceState {
       id: 'local-work',
       name: 'Work Mail',
       email: 'you@onenetwork.mail',
+      avatarInitials: 'WM',
       providerType: 'demo',
       capabilities: { mail: true, calendar: true },
       color: '#6366f1',
+      credentialRef: null,
       config: {},
-      lastSyncAt: isoNow,
+      syncEnabled: true,
+      lastSyncedAt: isoNow,
       lastError: null,
       createdAt: isoNow
     },
@@ -100,11 +104,14 @@ function createInitialLocalWorkspace(): LocalWorkspaceState {
       id: 'local-personal',
       name: 'Personal',
       email: 'personal@onenetwork.mail',
+      avatarInitials: 'PM',
       providerType: 'demo',
       capabilities: { mail: true, calendar: true },
       color: '#10b981',
+      credentialRef: null,
       config: {},
-      lastSyncAt: isoNow,
+      syncEnabled: true,
+      lastSyncedAt: isoNow,
       lastError: null,
       createdAt: isoNow
     }
@@ -120,7 +127,7 @@ function createInitialLocalWorkspace(): LocalWorkspaceState {
       isVisible: true,
       isPrimary: true,
       readOnly: false,
-      syncToken: null
+      ctag: null
     },
     {
       id: 'cal-personal',
@@ -131,7 +138,7 @@ function createInitialLocalWorkspace(): LocalWorkspaceState {
       isVisible: true,
       isPrimary: false,
       readOnly: false,
-      syncToken: null
+      ctag: null
     }
   ];
 
@@ -281,7 +288,10 @@ function createInitialLocalWorkspace(): LocalWorkspaceState {
       status: 'confirmed',
       rsvpStatus: 'accepted',
       attendees: [{ name: 'Elena', email: 'elena@onenetwork.mail', status: 'accepted' }],
-      conflictCount: 0
+      reminderMinutes: 15,
+      sourceMessageId: null,
+      conflictCount: 0,
+      conflictingEventIds: []
     }
   ];
 
@@ -455,7 +465,7 @@ export class MobileClient {
     };
   }
 
-  async listThreads(opts: { view?: ThreadSmartView; search?: string } = {}): Promise<ThreadSummary[]> {
+  async listThreads(opts: { view?: MobileMailFilter; search?: string } = {}): Promise<ThreadSummary[]> {
     if (this.isPaired()) {
       const qs = new URLSearchParams();
       if (opts.view) qs.set('view', opts.view);
@@ -621,7 +631,10 @@ export class MobileClient {
       status: 'confirmed',
       rsvpStatus: 'accepted',
       attendees: [],
-      conflictCount: 0
+      reminderMinutes: 15,
+      sourceMessageId: null,
+      conflictCount: 0,
+      conflictingEventIds: []
     });
     saveLocalWorkspace(local);
   }
