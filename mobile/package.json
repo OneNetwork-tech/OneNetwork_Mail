@@ -2,6 +2,8 @@
   "name": "onenetwork-mail-mobile",
   "version": "2.0.0",
   "private": true,
+  "license": "MIT",
+  "author": "Salman Yahya — OneNetwork Tech (Sweden) <salman@onenetwork.tech>",
   "description": "OneNetwork Mail — Capacitor Native Wrapper for Android & iPhone",
   "dependencies": {
     "@capacitor/core": "6.2.0"

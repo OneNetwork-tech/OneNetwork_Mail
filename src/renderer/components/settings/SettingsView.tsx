@@ -1685,7 +1685,7 @@ export function SettingsView(): React.ReactElement {
             <div>
               <h2 className="text-sm font-semibold">About &amp; Updates — OneNetwork Mail v{appVersion}</h2>
               <p className="text-slate-400">
-                Check for new OneNetwork Mail desktop releases or configure an HTTPS GitHub/JSON release feed.
+                Published by Salman Yahya · OneNetwork Tech (Sweden) · Free &amp; Open Source (MIT License).
               </p>
             </div>
             <button

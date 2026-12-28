@@ -935,8 +935,9 @@ export function MobileApp({ fetchImpl }: MobileAppProps = {}): React.ReactElemen
             >
               <div className="font-semibold text-slate-200">OneNetwork Mail Mobile v2.0.0</div>
               <p className="mt-1">
-                Free open-source companion for Android &amp; iPhone. On iPhone Safari, tap Share →
-                <strong> Add to Home Screen</strong> for a full-screen native app experience.
+                Published by <strong>Salman Yahya · OneNetwork Tech (Sweden)</strong> · Free &amp; Open
+                Source (MIT License). On iPhone Safari, tap Share → <strong>Add to Home Screen</strong>{' '}
+                for a full-screen native app experience.
               </p>
             </div>
           </div>

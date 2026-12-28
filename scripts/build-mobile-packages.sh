@@ -59,6 +59,10 @@ if (!p.includes("NSAppTransportSecurity")) {
 }
 p = p.replace(/(<key>CFBundleShortVersionString<\/key>\s*<string>)[^<]+(<\/string>)/, "$12.0.0$2");
 p = p.replace(/(<key>CFBundleVersion<\/key>\s*<string>)[^<]+(<\/string>)/, "$120000$2");
+if (!p.includes("NSHumanReadableCopyright")) {
+  const copy = `\t<key>NSHumanReadableCopyright</key>\n\t<string>Copyright © 2026 Salman Yahya — OneNetwork Tech (Sweden)</string>\n</dict>`;
+  p = p.replace(/<\/dict>\s*<\/plist>/, copy + "\n</plist>");
+}
 fs.writeFileSync(plistPath, p, "utf8");
 '
 
@@ -77,7 +81,7 @@ keytool -genkeypair -v \
   -alias onenetwork \
   -keyalg RSA -keysize 2048 -validity 10000 \
   -storepass onenetwork2026 -keypass onenetwork2026 \
-  -dname "CN=OneNetwork Mail, OU=OpenSource, O=OneNetwork, L=Global, S=NA, C=US"
+  -dname "CN=Salman Yahya, OU=OneNetwork Mail, O=OneNetwork Tech, L=Stockholm, ST=Stockholm, C=SE"
 
 BUILD_TOOLS="$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -n 1)"
 UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"

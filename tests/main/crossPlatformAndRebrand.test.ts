@@ -131,19 +131,29 @@ describe('OneNetwork Mail 2.0.0 Cross-Platform & Rebrand', () => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
       name: string;
       version: string;
+      license: string;
+      author: { name: string; email: string };
     };
     expect(pkg.name).toBe('onenetwork-mail');
     expect(pkg.version).toBe('2.0.0');
+    expect(pkg.license).toBe('MIT');
+    expect(pkg.author.name).toContain('Salman Yahya');
+    expect(pkg.author.name).toContain('OneNetwork Tech');
 
     const builderYml = readFileSync(join(root, 'electron-builder.yml'), 'utf8');
     expect(builderYml).toContain('productName: OneNetwork Mail');
+    expect(builderYml).toContain('OneNetwork Tech (Sweden)');
     expect(builderYml).toContain('target: deb');
+    expect(builderYml).toContain('libasound2 | libasound2t64');
+    expect(builderYml).toContain('afterInstall: build/linux/after-install.sh');
     expect(builderYml).toContain('target: AppImage');
     expect(builderYml).toContain('target: zip');
     expect(builderYml).toContain('target: dmg');
     // electron-builder 25 requires flat linux.desktop keys (no nested entry:)
     expect(builderYml).not.toMatch(/desktop:\s*\r?\n\s+entry:/);
     expect(builderYml).toContain('StartupWMClass: onenetwork-mail');
+    expect(existsSync(join(root, 'LICENSE'))).toBe(true);
+    expect(existsSync(join(root, 'build', 'linux', 'after-install.sh'))).toBe(true);
     expect(existsSync(join(root, '.github', 'workflows', 'release.yml'))).toBe(true);
   });
 
