@@ -70,6 +70,7 @@ import type { ProviderAdapter, ProviderContext } from '../providers/types';
 import type { AppLockService } from '../security/appLock';
 import { createEncryptedBackup, restoreEncryptedBackup } from '../security/backupService';
 import type { CredentialStore } from '../security/credentialStore';
+import { generateCompanionToken, type CompanionSyncServer } from '../server/companionServer';
 import type { SyncManager } from '../sync/syncManager';
 
 export interface IpcDependencies {
@@ -90,6 +91,7 @@ export interface IpcDependencies {
   popoutDraftStore: PopoutDraftStore;
   settingsRepo: SettingsRepo;
   appLockService: AppLockService;
+  companionServer?: CompanionSyncServer;
   credentialStore: CredentialStore;
   syncManager: SyncManager;
   imapSmtpProvider: ImapSmtpProvider;
@@ -779,6 +781,80 @@ export async function saveOooConfigWithRemoteSync(
   }
 }
 
+export function updateThreadFlagsWithSync(
+  deps: Pick<
+    IpcDependencies,
+    'messagesRepo' | 'accountsRepo' | 'outboxRepo' | 'syncManager' | 'notifyMailUpdated'
+  >,
+  threadId: string,
+  patch: MessageFlagPatch
+): void {
+  deps.messagesRepo.updateThreadFlags(threadId, patch);
+  const msgs = deps.messagesRepo.getThreadMessages(threadId);
+  const accountId = msgs[0]?.accountId;
+  if (accountId) {
+    deps.accountsRepo.recalculateFolderCounts(accountId);
+    const acc = deps.accountsRepo.getAccount(accountId);
+    if (acc && acc.providerType !== 'demo') {
+      deps.outboxRepo.enqueue({
+        accountId,
+        entityType: 'mail',
+        action: 'flag_update',
+        payload: { threadId, ...patch }
+      });
+      void deps.syncManager.processOutbox();
+    }
+  }
+  deps.notifyMailUpdated();
+}
+
+export function saveCalendarEventWithSync(
+  deps: Pick<
+    IpcDependencies,
+    | 'calendarsRepo'
+    | 'accountsRepo'
+    | 'outboxRepo'
+    | 'mirrorRepo'
+    | 'syncManager'
+    | 'notifyCalendarUpdated'
+  >,
+  input: SaveEventInput
+): CalendarEvent {
+  if (input.id) {
+    const existing = deps.calendarsRepo.getEvent(input.id);
+    if (existing?.mirrorRuleId) {
+      throw new Error('Mirrored Busy events are managed automatically by Privacy Shield.');
+    }
+  }
+  const targetCal = deps.calendarsRepo.getCalendar(input.calendarId);
+  if (targetCal?.readOnly) {
+    throw new Error('Cannot save an event on a read-only calendar.');
+  }
+  const saved = deps.calendarsRepo.saveEventInput(input);
+  const acc = deps.accountsRepo.getAccount(saved.accountId);
+  let shouldFlush = false;
+  if (acc && acc.providerType !== 'demo' && acc.providerType !== 'ics_feed') {
+    deps.outboxRepo.enqueue({
+      accountId: acc.id,
+      entityType: 'event',
+      action: 'upsert_event',
+      payload: { eventId: saved.id, title: saved.title, startAt: saved.startAt, endAt: saved.endAt }
+    });
+    shouldFlush = true;
+  }
+  const mirrorRes = reconcileBusyMirrors({
+    calendarsRepo: deps.calendarsRepo,
+    mirrorRepo: deps.mirrorRepo,
+    accountsRepo: deps.accountsRepo,
+    outboxRepo: deps.outboxRepo
+  });
+  if (shouldFlush || mirrorRes.hasRemoteMutations) {
+    void deps.syncManager.processOutbox();
+  }
+  deps.notifyCalendarUpdated();
+  return saved;
+}
+
 export function registerIpcHandlers(deps: IpcDependencies): void {
   const ipcMain = createLockGatedIpcMain(deps.appLockService);
 
@@ -980,23 +1056,7 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   ipcMain.handle(
     IPC_CHANNELS.MAIL_UPDATE_FLAGS,
     (_e, threadId: string, patch: MessageFlagPatch) => {
-      deps.messagesRepo.updateThreadFlags(threadId, patch);
-      const msgs = deps.messagesRepo.getThreadMessages(threadId);
-      const accountId = msgs[0]?.accountId;
-      if (accountId) {
-        deps.accountsRepo.recalculateFolderCounts(accountId);
-        const acc = deps.accountsRepo.getAccount(accountId);
-        if (acc && acc.providerType !== 'demo') {
-          deps.outboxRepo.enqueue({
-            accountId,
-            entityType: 'mail',
-            action: 'flag_update',
-            payload: { threadId, ...patch }
-          });
-          void deps.syncManager.processOutbox();
-        }
-      }
-      deps.notifyMailUpdated();
+      updateThreadFlagsWithSync(deps, threadId, patch);
     }
   );
 
@@ -1398,41 +1458,9 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     }
   );
 
-  ipcMain.handle(IPC_CHANNELS.CALENDAR_SAVE_EVENT, (_e, input: SaveEventInput) => {
-    if (input.id) {
-      const existing = deps.calendarsRepo.getEvent(input.id);
-      if (existing?.mirrorRuleId) {
-        throw new Error('Mirrored Busy events are managed automatically by Privacy Shield.');
-      }
-    }
-    const targetCal = deps.calendarsRepo.getCalendar(input.calendarId);
-    if (targetCal?.readOnly) {
-      throw new Error('Cannot save an event on a read-only calendar.');
-    }
-    const saved = deps.calendarsRepo.saveEventInput(input);
-    const acc = deps.accountsRepo.getAccount(saved.accountId);
-    let shouldFlush = false;
-    if (acc && acc.providerType !== 'demo' && acc.providerType !== 'ics_feed') {
-      deps.outboxRepo.enqueue({
-        accountId: acc.id,
-        entityType: 'event',
-        action: 'upsert_event',
-        payload: { eventId: saved.id, title: saved.title, startAt: saved.startAt, endAt: saved.endAt }
-      });
-      shouldFlush = true;
-    }
-    const mirrorRes = reconcileBusyMirrors({
-      calendarsRepo: deps.calendarsRepo,
-      mirrorRepo: deps.mirrorRepo,
-      accountsRepo: deps.accountsRepo,
-      outboxRepo: deps.outboxRepo
-    });
-    if (shouldFlush || mirrorRes.hasRemoteMutations) {
-      void deps.syncManager.processOutbox();
-    }
-    deps.notifyCalendarUpdated();
-    return saved;
-  });
+  ipcMain.handle(IPC_CHANNELS.CALENDAR_SAVE_EVENT, (_e, input: SaveEventInput) =>
+    saveCalendarEventWithSync(deps, input)
+  );
 
   ipcMain.handle(IPC_CHANNELS.CALENDAR_DELETE_EVENT, (_e, eventId: string) => {
     const res = deleteEventSafely(deps, eventId);
@@ -1775,6 +1803,53 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
       feedUrl: deps.settingsRepo.getSettings().updateFeedUrl
     })
   );
+
+  // Mobile Companion Server (Android & iPhone pairing bridge)
+  ipcMain.handle(IPC_CHANNELS.COMPANION_STATUS, () => {
+    if (!deps.companionServer) {
+      return { running: false, port: 3847, urls: [], primaryUrl: null, token: null };
+    }
+    return deps.companionServer.getStatus();
+  });
+  ipcMain.handle(IPC_CHANNELS.COMPANION_START, async (_e, requestedPort?: number) => {
+    if (!deps.companionServer) {
+      throw new Error('Mobile Companion Server unavailable');
+    }
+    const settings = deps.settingsRepo.getSettings();
+    const port =
+      typeof requestedPort === 'number' && requestedPort >= 1024 && requestedPort <= 65535
+        ? Math.floor(requestedPort)
+        : settings.mobileCompanionPort ?? 3847;
+    let token = deps.settingsRepo.getCompanionToken();
+    if (!token) {
+      token = generateCompanionToken();
+      deps.settingsRepo.setCompanionToken(token);
+    }
+    const status = await deps.companionServer.start({ host: '0.0.0.0', port, token });
+    deps.settingsRepo.updateSettings({
+      mobileCompanionEnabled: true,
+      mobileCompanionPort: status.port
+    });
+    return status;
+  });
+  ipcMain.handle(IPC_CHANNELS.COMPANION_STOP, async () => {
+    if (!deps.companionServer) {
+      return { running: false, port: 3847, urls: [], primaryUrl: null, token: null };
+    }
+    const status = await deps.companionServer.stop();
+    deps.settingsRepo.updateSettings({ mobileCompanionEnabled: false });
+    return status;
+  });
+  ipcMain.handle(IPC_CHANNELS.COMPANION_ROTATE_TOKEN, () => {
+    if (!deps.companionServer) {
+      throw new Error('Mobile Companion Server unavailable');
+    }
+    const status = deps.companionServer.rotateToken();
+    if (status.token) {
+      deps.settingsRepo.setCompanionToken(status.token);
+    }
+    return status;
+  });
 
   ipcMain.handle(IPC_CHANNELS.CALENDAR_EXPORT_ICS, async (_e, calendarId?: string) => {
     const events = deps.calendarsRepo.listAllEvents(calendarId);

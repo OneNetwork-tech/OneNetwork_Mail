@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Save,
   Shield,
+  Smartphone,
   Sparkles,
   Trash2,
   Upload,
@@ -23,7 +24,8 @@ import type {
   MailRuleCondition,
   MailRuleMatchField,
   MailRuleMatchMode,
-  MailRuleOperator
+  MailRuleOperator,
+  MobileCompanionStatus
 } from '../../../shared/types';
 import { useAppStore } from '../../store/appStore';
 
@@ -131,6 +133,18 @@ export function SettingsView(): React.ReactElement {
   const [updateFeedUrl, setUpdateFeedUrl] = useState(settings.updateFeedUrl ?? '');
   const [checkingUpdates, setCheckingUpdates] = useState(false);
 
+  // Mobile Companion Server (Android & iPhone)
+  const [companionStatus, setCompanionStatus] = useState<MobileCompanionStatus>({
+    running: false,
+    port: settings.mobileCompanionPort ?? 3847,
+    urls: [],
+    primaryUrl: null,
+    token: null
+  });
+  const [companionPortInput, setCompanionPortInput] = useState(settings.mobileCompanionPort ?? 3847);
+  const [companionBusy, setCompanionBusy] = useState(false);
+  const [companionError, setCompanionError] = useState<string | null>(null);
+
   useEffect(() => {
     setTheme(settings.theme);
     setDensity(settings.density);
@@ -182,6 +196,12 @@ export function SettingsView(): React.ReactElement {
   useEffect(() => {
     void window.meridian?.listRules?.().then((list) => {
       if (list) setRules(list);
+    });
+    void window.meridian?.getCompanionStatus?.().then((st) => {
+      if (st) {
+        setCompanionStatus(st);
+        setCompanionPortInput(st.port);
+      }
     });
   }, []);
 
@@ -1512,6 +1532,150 @@ export function SettingsView(): React.ReactElement {
             <div className="rounded-lg bg-emerald-500/10 px-3 py-2 text-emerald-300">
               {backupMessage}
             </div>
+          )}
+        </section>
+
+        {/* Mobile Companion (Android & iPhone) */}
+        <section className="space-y-4 rounded-2xl border p-5" style={{ backgroundColor: 'var(--bg-panel)' }}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Smartphone className="h-4 w-4 text-sky-400" />
+              <div>
+                <h2 className="text-sm font-semibold">Mobile Companion (Android &amp; iPhone)</h2>
+                <p className="text-slate-400">
+                  Sync your mail, Daily Briefing, calendar, and tasks securely to Android APK or iPhone Safari PWA over Wi-Fi/VPN.
+                </p>
+              </div>
+            </div>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                companionStatus.running
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : 'bg-slate-500/15 text-slate-400'
+              }`}
+            >
+              {companionStatus.running ? 'Running' : 'Stopped'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div>
+              <label htmlFor="companion-port" className="mb-1 block font-medium text-slate-400">
+                Server Port
+              </label>
+              <input
+                id="companion-port"
+                aria-label="Companion server port"
+                type="number"
+                min={1024}
+                max={65535}
+                disabled={companionStatus.running}
+                value={companionPortInput}
+                onChange={(e) => setCompanionPortInput(Number(e.target.value) || 3847)}
+                className="h-9 w-full rounded-lg border px-3 disabled:opacity-60"
+                style={{ backgroundColor: 'var(--bg-app)' }}
+              />
+            </div>
+            <div className="flex items-end">
+              {!companionStatus.running ? (
+                <button
+                  type="button"
+                  disabled={companionBusy}
+                  onClick={async () => {
+                    if (!window.meridian?.startCompanionServer) return;
+                    setCompanionBusy(true);
+                    setCompanionError(null);
+                    try {
+                      const st = await window.meridian.startCompanionServer(companionPortInput);
+                      setCompanionStatus(st);
+                      pushToast({ tone: 'success', title: 'Mobile Companion Server started' });
+                    } catch (err) {
+                      setCompanionError(err instanceof Error ? err.message : String(err));
+                    } finally {
+                      setCompanionBusy(false);
+                    }
+                  }}
+                  className="h-9 w-full rounded-lg bg-sky-600 font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                >
+                  Start Mobile Companion
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={companionBusy}
+                  onClick={async () => {
+                    if (!window.meridian?.stopCompanionServer) return;
+                    setCompanionBusy(true);
+                    try {
+                      const st = await window.meridian.stopCompanionServer();
+                      setCompanionStatus(st);
+                      pushToast({ tone: 'info', title: 'Mobile Companion Server stopped' });
+                    } finally {
+                      setCompanionBusy(false);
+                    }
+                  }}
+                  className="h-9 w-full rounded-lg border border-rose-500/40 font-semibold text-rose-300 hover:bg-rose-500/15 disabled:opacity-50"
+                >
+                  Stop Mobile Companion
+                </button>
+              )}
+            </div>
+            <div className="flex items-end">
+              <button
+                type="button"
+                disabled={!companionStatus.running || companionBusy}
+                onClick={async () => {
+                  if (!window.meridian?.rotateCompanionToken) return;
+                  const st = await window.meridian.rotateCompanionToken();
+                  setCompanionStatus(st);
+                  pushToast({ tone: 'info', title: 'Pairing token rotated' });
+                }}
+                className="h-9 w-full rounded-lg border font-medium text-slate-300 hover:border-indigo-500/60 disabled:opacity-40"
+              >
+                Rotate Pairing Token
+              </button>
+            </div>
+          </div>
+
+          {companionStatus.running && companionStatus.primaryUrl && (
+            <div
+              className="space-y-2 rounded-xl border p-3 text-xs"
+              style={{ backgroundColor: 'var(--bg-app)' }}
+            >
+              <div className="space-y-1">
+                <div className="text-slate-400">
+                  Companion URL(s) — open in iPhone Safari or enter in Android app (use your Wi-Fi or Tailscale IP on trusted networks):
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(companionStatus.urls.length > 0
+                    ? companionStatus.urls
+                    : [companionStatus.primaryUrl]
+                  ).map((u) => (
+                    <code
+                      key={u}
+                      className="rounded bg-slate-800 px-2 py-0.5 font-mono text-sky-300"
+                    >
+                      {u}
+                    </code>
+                  ))}
+                </div>
+              </div>
+              {companionStatus.token && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-slate-400">Pairing Token:</span>
+                  <code className="rounded bg-slate-800 px-2 py-0.5 font-mono text-emerald-300">
+                    {companionStatus.token}
+                  </code>
+                </div>
+              )}
+              <div className="text-[11px] text-amber-300/90">
+                Note: Local LAN Companion traffic uses HTTP unless tunneled over Tailscale/VPN or HTTPS reverse proxy. Only enable on trusted networks.
+              </div>
+            </div>
+          )}
+
+          {companionError && (
+            <div className="rounded-lg bg-rose-500/15 px-3 py-2 text-rose-300">{companionError}</div>
           )}
         </section>
 

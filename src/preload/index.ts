@@ -140,6 +140,10 @@ const api: MeridianApi = {
   restoreEncryptedBackup: (password) => ipcRenderer.invoke(IPC_CHANNELS.BACKUP_RESTORE, password),
   getAppVersion: () => ipcRenderer.invoke(IPC_CHANNELS.APP_GET_VERSION),
   checkForUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.APP_CHECK_UPDATES),
+  getCompanionStatus: () => ipcRenderer.invoke(IPC_CHANNELS.COMPANION_STATUS),
+  startCompanionServer: (port) => ipcRenderer.invoke(IPC_CHANNELS.COMPANION_START, port),
+  stopCompanionServer: () => ipcRenderer.invoke(IPC_CHANNELS.COMPANION_STOP),
+  rotateCompanionToken: () => ipcRenderer.invoke(IPC_CHANNELS.COMPANION_ROTATE_TOKEN),
 
   summarizeThread: (threadId) => ipcRenderer.invoke(IPC_CHANNELS.AI_SUMMARIZE_THREAD, threadId),
   draftReply: (threadId, tone) => ipcRenderer.invoke(IPC_CHANNELS.AI_DRAFT_REPLY, threadId, tone),

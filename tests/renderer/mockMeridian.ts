@@ -813,6 +813,34 @@ export function installMockMeridian(overrides?: Partial<MeridianApi>): MeridianA
       releaseNotes: 'You are running the latest installed build.',
       checkedAt: new Date().toISOString()
     })),
+    getCompanionStatus: vi.fn(async () => ({
+      running: false,
+      port: 3847,
+      urls: [],
+      primaryUrl: null,
+      token: null
+    })),
+    startCompanionServer: vi.fn(async (port = 3847) => ({
+      running: true,
+      port,
+      urls: [`http://192.168.1.20:${port}`],
+      primaryUrl: `http://192.168.1.20:${port}`,
+      token: 'mock-pair-token-xyz'
+    })),
+    stopCompanionServer: vi.fn(async () => ({
+      running: false,
+      port: 3847,
+      urls: [],
+      primaryUrl: null,
+      token: null
+    })),
+    rotateCompanionToken: vi.fn(async () => ({
+      running: true,
+      port: 3847,
+      urls: ['http://192.168.1.20:3847'],
+      primaryUrl: 'http://192.168.1.20:3847',
+      token: 'mock-pair-token-rotated'
+    })),
     summarizeThread: vi.fn(async () => ({
       summary: 'Elena invited Alex to Q1 Roadmap Kickoff.',
       actionItems: ['RSVP for tomorrow at 2 PM'],
