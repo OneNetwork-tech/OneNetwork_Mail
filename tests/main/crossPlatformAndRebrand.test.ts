@@ -144,7 +144,7 @@ describe('OneNetwork Mail 2.0.0 Cross-Platform & Rebrand', () => {
     expect(builderYml).toContain('productName: OneNetwork Mail');
     expect(builderYml).toContain('OneNetwork Tech (Sweden)');
     expect(builderYml).toContain('target: deb');
-    expect(builderYml).toContain('libasound2 | libasound2t64');
+    expect(builderYml).toContain('libasound2t64 | libasound2');
     expect(builderYml).toContain('afterInstall: build/linux/after-install.sh');
     expect(builderYml).toContain('target: AppImage');
     expect(builderYml).toContain('target: zip');
