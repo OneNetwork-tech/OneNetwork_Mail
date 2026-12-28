@@ -31,6 +31,7 @@ import type {
   MailRuleInput,
   MeetingBriefResult,
   MeetingPrepContext,
+  MobileCompanionStatus,
   OutOfOfficeConfig,
   OutOfOfficeInput,
   OutOfOfficeSaveResult,
@@ -154,6 +155,10 @@ export const IPC_CHANNELS = Object.freeze({
   BACKUP_RESTORE: 'backup:restore',
   APP_GET_VERSION: 'app:getVersion',
   APP_CHECK_UPDATES: 'app:checkUpdates',
+  COMPANION_STATUS: 'companion:status',
+  COMPANION_START: 'companion:start',
+  COMPANION_STOP: 'companion:stop',
+  COMPANION_ROTATE_TOKEN: 'companion:rotateToken',
 
   AI_SUMMARIZE_THREAD: 'ai:summarizeThread',
   AI_DRAFT_REPLY: 'ai:draftReply',
@@ -315,6 +320,10 @@ export interface MeridianApi {
   restoreEncryptedBackup?(password: string): Promise<BackupRestoreResult & { cancelled?: boolean }>;
   getAppVersion?(): Promise<string>;
   checkForUpdates?(): Promise<AppUpdateCheckResult>;
+  getCompanionStatus?(): Promise<MobileCompanionStatus>;
+  startCompanionServer?(port?: number): Promise<MobileCompanionStatus>;
+  stopCompanionServer?(): Promise<MobileCompanionStatus>;
+  rotateCompanionToken?(): Promise<MobileCompanionStatus>;
 
   summarizeThread?(threadId: string): Promise<AiSummaryResult>;
   draftReply?(threadId: string, tone?: 'concise' | 'friendly' | 'formal'): Promise<AiDraftResult>;

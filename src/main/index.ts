@@ -34,6 +34,7 @@ import { GoogleProvider } from './providers/googleProvider';
 import { MicrosoftProvider } from './providers/microsoftProvider';
 import type { ProviderAdapter } from './providers/types';
 import { SyncManager } from './sync/syncManager';
+import { CompanionSyncServer, generateCompanionToken } from './server/companionServer';
 import { dispatchSendMail, registerIpcHandlers } from './ipc/handlers';
 import { createAppTray } from './tray';
 
@@ -343,10 +344,50 @@ if (!gotSingleInstanceLock) {
       onCalendarUpdated: () => broadcast(IPC_EVENTS.CALENDAR_UPDATED)
     });
 
+    const mobileStaticDir = [
+      join(__dirname, '../mobile'),
+      join(app.getAppPath(), 'out', 'mobile'),
+      join(app.getAppPath(), 'mobile', 'dist')
+    ].find((p) => existsSync(p));
+
+    const companionServer = new CompanionSyncServer({
+      accountsRepo,
+      messagesRepo,
+      calendarsRepo,
+      tasksRepo,
+      followUpsRepo,
+      settingsRepo,
+      appLockService,
+      staticDir: mobileStaticDir,
+      appVersion: app.getVersion(),
+      onSyncNow: async () => {
+        await syncManager.syncAll();
+      },
+      onSendMail: async (payload) =>
+        dispatchSendMail(
+          {
+            accountsRepo,
+            messagesRepo,
+            calendarsRepo,
+            settingsRepo,
+            followUpsRepo,
+            credentialStore,
+            resolveAdapter,
+            notifyMailUpdated: () => broadcast(IPC_EVENTS.MAIL_UPDATED)
+          },
+          payload
+        ),
+      onDataChanged: () => {
+        broadcast(IPC_EVENTS.MAIL_UPDATED);
+        broadcast(IPC_EVENTS.CALENDAR_UPDATED);
+      }
+    });
+
     let cleaned = false;
     cleanupResources = () => {
       if (cleaned) return;
       cleaned = true;
+      void companionServer.stop();
       syncManager.stop();
       try {
         db.close();
@@ -373,6 +414,7 @@ if (!gotSingleInstanceLock) {
       popoutDraftStore,
       settingsRepo,
       appLockService,
+      companionServer,
       credentialStore,
       syncManager,
       imapSmtpProvider,
@@ -436,6 +478,24 @@ if (!gotSingleInstanceLock) {
     });
 
     syncManager.start();
+
+    const initialSettings = settingsRepo.getSettings();
+    if (initialSettings.mobileCompanionEnabled) {
+      let token = settingsRepo.getCompanionToken();
+      if (!token) {
+        token = generateCompanionToken();
+        settingsRepo.setCompanionToken(token);
+      }
+      void companionServer
+        .start({
+          host: '0.0.0.0',
+          port: initialSettings.mobileCompanionPort ?? 3847,
+          token
+        })
+        .catch(() => {
+          // Ignore port collision on startup; user can change port in Settings
+        });
+    }
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {

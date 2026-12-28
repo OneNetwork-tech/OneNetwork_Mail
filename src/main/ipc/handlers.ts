@@ -70,6 +70,7 @@ import type { ProviderAdapter, ProviderContext } from '../providers/types';
 import type { AppLockService } from '../security/appLock';
 import { createEncryptedBackup, restoreEncryptedBackup } from '../security/backupService';
 import type { CredentialStore } from '../security/credentialStore';
+import { generateCompanionToken, type CompanionSyncServer } from '../server/companionServer';
 import type { SyncManager } from '../sync/syncManager';
 
 export interface IpcDependencies {
@@ -90,6 +91,7 @@ export interface IpcDependencies {
   popoutDraftStore: PopoutDraftStore;
   settingsRepo: SettingsRepo;
   appLockService: AppLockService;
+  companionServer?: CompanionSyncServer;
   credentialStore: CredentialStore;
   syncManager: SyncManager;
   imapSmtpProvider: ImapSmtpProvider;
@@ -1775,6 +1777,53 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
       feedUrl: deps.settingsRepo.getSettings().updateFeedUrl
     })
   );
+
+  // Mobile Companion Server (Android & iPhone pairing bridge)
+  ipcMain.handle(IPC_CHANNELS.COMPANION_STATUS, () => {
+    if (!deps.companionServer) {
+      return { running: false, port: 3847, urls: [], primaryUrl: null, token: null };
+    }
+    return deps.companionServer.getStatus();
+  });
+  ipcMain.handle(IPC_CHANNELS.COMPANION_START, async (_e, requestedPort?: number) => {
+    if (!deps.companionServer) {
+      throw new Error('Mobile Companion Server unavailable');
+    }
+    const settings = deps.settingsRepo.getSettings();
+    const port =
+      typeof requestedPort === 'number' && requestedPort >= 1024 && requestedPort <= 65535
+        ? Math.floor(requestedPort)
+        : settings.mobileCompanionPort ?? 3847;
+    let token = deps.settingsRepo.getCompanionToken();
+    if (!token) {
+      token = generateCompanionToken();
+      deps.settingsRepo.setCompanionToken(token);
+    }
+    const status = await deps.companionServer.start({ host: '0.0.0.0', port, token });
+    deps.settingsRepo.updateSettings({
+      mobileCompanionEnabled: true,
+      mobileCompanionPort: status.port
+    });
+    return status;
+  });
+  ipcMain.handle(IPC_CHANNELS.COMPANION_STOP, async () => {
+    if (!deps.companionServer) {
+      return { running: false, port: 3847, urls: [], primaryUrl: null, token: null };
+    }
+    const status = await deps.companionServer.stop();
+    deps.settingsRepo.updateSettings({ mobileCompanionEnabled: false });
+    return status;
+  });
+  ipcMain.handle(IPC_CHANNELS.COMPANION_ROTATE_TOKEN, () => {
+    if (!deps.companionServer) {
+      throw new Error('Mobile Companion Server unavailable');
+    }
+    const status = deps.companionServer.rotateToken();
+    if (status.token) {
+      deps.settingsRepo.setCompanionToken(status.token);
+    }
+    return status;
+  });
 
   ipcMain.handle(IPC_CHANNELS.CALENDAR_EXPORT_ICS, async (_e, calendarId?: string) => {
     const events = deps.calendarsRepo.listAllEvents(calendarId);

@@ -11,7 +11,8 @@ const EXCLUDED_SETTING_KEYS = new Set([
   'aiApiKeyRef',
   'appLockPinHash',
   'appLockFailedAttempts',
-  'appLockLockedUntilMs'
+  'appLockLockedUntilMs',
+  'companionTokenRef'
 ]);
 
 interface BackupPayload {

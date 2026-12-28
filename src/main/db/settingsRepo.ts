@@ -28,7 +28,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   openBriefingOnStartup: false,
   appLockEnabled: false,
   appLockIdleMinutes: 15,
-  updateFeedUrl: ''
+  updateFeedUrl: '',
+  mobileCompanionEnabled: false,
+  mobileCompanionPort: 3847
 };
 
 const GOOGLE_SECRET_KEY = 'googleClientSecretRef';
@@ -36,6 +38,7 @@ const AI_KEY_SECRET_KEY = 'aiApiKeyRef';
 const APP_LOCK_PIN_HASH_KEY = 'appLockPinHash';
 const APP_LOCK_FAILED_ATTEMPTS_KEY = 'appLockFailedAttempts';
 const APP_LOCK_LOCKED_UNTIL_KEY = 'appLockLockedUntilMs';
+const COMPANION_TOKEN_SECRET_KEY = 'companionTokenRef';
 
 export const ALLOWED_RESTORE_SETTING_KEYS = new Set(
   Object.keys(DEFAULT_SETTINGS).filter(
@@ -99,7 +102,8 @@ export class SettingsRepo {
       }
       if (
         row.key === APP_LOCK_FAILED_ATTEMPTS_KEY ||
-        row.key === APP_LOCK_LOCKED_UNTIL_KEY
+        row.key === APP_LOCK_LOCKED_UNTIL_KEY ||
+        row.key === COMPANION_TOKEN_SECRET_KEY
       ) {
         continue;
       }
@@ -202,5 +206,26 @@ export class SettingsRepo {
     } catch {
       return null;
     }
+  }
+
+  getCompanionToken(): string | null {
+    const raw = this.getRaw(COMPANION_TOKEN_SECRET_KEY);
+    if (!raw) return null;
+    try {
+      const stored = JSON.parse(raw) as string | null;
+      if (!stored) return null;
+      return this.credentialStore ? this.credentialStore.decryptString(stored) : stored;
+    } catch {
+      return null;
+    }
+  }
+
+  setCompanionToken(token: string | null): void {
+    if (!token) {
+      this.setRaw(COMPANION_TOKEN_SECRET_KEY, null);
+      return;
+    }
+    const encoded = this.credentialStore ? this.credentialStore.encryptString(token) : token;
+    this.setRaw(COMPANION_TOKEN_SECRET_KEY, encoded);
   }
 }

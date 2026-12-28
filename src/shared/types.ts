@@ -390,6 +390,8 @@ export interface AppSettings {
   appLockEnabled?: boolean;
   appLockIdleMinutes?: number;
   updateFeedUrl?: string;
+  mobileCompanionEnabled?: boolean;
+  mobileCompanionPort?: number;
 }
 
 export interface UpdateSettingsInput
@@ -799,4 +801,12 @@ export interface AppUpdateCheckResult {
   releaseNotes: string | null;
   checkedAt: string;
   error?: string;
+}
+
+export interface MobileCompanionStatus {
+  running: boolean;
+  port: number;
+  urls: string[];
+  primaryUrl: string | null;
+  token: string | null;
 }
