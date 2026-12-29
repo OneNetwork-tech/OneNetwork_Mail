@@ -1,42 +1,20 @@
-name: Release OneNetwork Mail Mobile (Android & iOS)
+name: Release OneNetwork Mail Mobile (Android APK & iOS IPA)
 
 on:
   push:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional existing GitHub Release tag to attach builds to (e.g. v2.0.0)'
+        required: false
+        default: 'v2.0.0'
+
+permissions:
+  contents: write
 
 jobs:
-  android:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-      - name: Install & Build Mobile Web Bundle
-        run: |
-          npm ci
-          npm run build:mobile
-      - name: Build Signed Android APK
-        run: |
-          cd mobile
-          npm install
-          cp -r ../out/mobile dist
-          npx cap add android
-          npx cap sync android
-          cd android
-          ./gradlew assembleDebug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: onenetwork-mail-android-apk
-          path: mobile/android/app/build/outputs/apk/debug/*.apk
-
   ios:
     runs-on: macos-latest
     steps:
@@ -49,16 +27,48 @@ jobs:
         run: |
           npm ci
           npm run build:mobile
-      - name: Build Unsigned iOS App Archive (Xcode)
+      - name: Generate Capacitor iOS Project & Build Unsigned IPA
         run: |
           cd mobile
-          npm install
-          cp -r ../out/mobile dist
+          npm install --no-audit --no-fund
+          rm -rf dist && cp -r ../out/mobile dist
           npx cap add ios
+          cp ../build/icon.png ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png || true
+          node -e '
+            const fs = require("fs");
+            const pPath = "ios/App/App/Info.plist";
+            let p = fs.readFileSync(pPath, "utf8");
+            if (!p.includes("NSAppTransportSecurity")) {
+              p = p.replace(/<\/dict>\s*<\/plist>/, "\t<key>NSAppTransportSecurity</key>\n\t<dict>\n\t\t<key>NSAllowsLocalNetworking</key>\n\t\t<true/>\n\t</dict>\n</dict>\n</plist>");
+            }
+            p = p.replace(/(<key>CFBundleShortVersionString<\/key>\s*<string>)[^<]+(<\/string>)/, "$12.0.0$2");
+            p = p.replace(/(<key>CFBundleVersion<\/key>\s*<string>)[^<]+(<\/string>)/, "$120000$2");
+            if (!p.includes("NSHumanReadableCopyright")) {
+              p = p.replace(/<\/dict>\s*<\/plist>/, "\t<key>NSHumanReadableCopyright</key>\n\t<string>Copyright © 2026 Salman Yahya — OneNetwork Tech (Sweden)</string>\n</dict>\n</plist>");
+            }
+            fs.writeFileSync(pPath, p, "utf8");
+          '
           npx cap sync ios
           cd ios/App
-          xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO build
+          if [ -f Podfile ] && command -v pod >/dev/null 2>&1; then
+            pod install
+            xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          else
+            xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          fi
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/App.app Payload/OneNetworkMail.app
+          zip -qr OneNetwork-Mail-2.0.0-ios-unsigned.ipa Payload
+          ls -lh OneNetwork-Mail-2.0.0-ios-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: onenetwork-mail-ios-xcode-project
-          path: mobile/ios
+          name: onenetwork-mail-ios-ipa
+          path: mobile/ios/App/OneNetwork-Mail-2.0.0-ios-unsigned.ipa
+      - name: Attach Unsigned IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.release_tag || github.ref_name }}"
+          if [[ "$TAG" == v* ]]; then
+            gh release upload "$TAG" mobile/ios/App/OneNetwork-Mail-2.0.0-ios-unsigned.ipa --clobber
+          fi

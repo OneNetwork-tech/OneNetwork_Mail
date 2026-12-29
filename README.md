@@ -12,20 +12,21 @@ OneNetwork Mail brings **Google (Gmail + Google Calendar)**, **Microsoft 365 / O
 
 ---
 
-## Download by Platform
+## Direct 1-Click Downloads (v2.0.0)
 
-> Grab the latest release from **[GitHub Releases (v2.0.0)](https://github.com/OneNetwork-tech/OneNetwork_Mail/releases/latest)** or browse all developed versions under **[All Releases](https://github.com/OneNetwork-tech/OneNetwork_Mail/releases)** and [CHANGELOG.md](CHANGELOG.md).
+> Click your platform below to download or install directly from GitHub — or browse **[All Releases](https://github.com/OneNetwork-tech/OneNetwork_Mail/releases)** and [CHANGELOG.md](CHANGELOG.md) to view every developed version.
 
-| Platform | Architecture / Format | Release File | Quick Install |
-|---|---|---|---|
-| **Windows 10 / 11** | 64-bit NSIS Installer (`.exe`) | `OneNetwork.Mail.Setup.2.0.0.exe` | Double-click installer wizard |
-| **Ubuntu / Debian Linux** | 64-bit System Package (`.deb`) | `onenetwork-mail_2.0.0_amd64.deb` | `sudo apt install ./onenetwork-mail_2.0.0_amd64.deb` |
-| **Ubuntu / Linux (Portable)** | 64-bit AppImage (`.AppImage`) | `OneNetwork.Mail-2.0.0.AppImage` | `chmod +x` and run (`--appimage-extract-and-run` if no FUSE) |
-| **MacBook (Apple Silicon)** | M1 / M2 / M3 / M4 (`.zip`) | `OneNetwork.Mail-2.0.0-arm64-mac.zip` | Unzip & drag to `/Applications` (or run `install-macos.sh`) |
-| **MacBook (Intel)** | Intel x64 (`.zip`) | `OneNetwork.Mail-2.0.0-mac.zip` | Unzip & drag to `/Applications` (or run `install-macos.sh`) |
-| **Android** | Signed Release APK (`.apk`) | `OneNetwork-Mail-2.0.0-android.apk` | Copy to phone & tap to install (or `adb install -r`) |
-| **iPhone (iOS)** | Safari Home Screen PWA & Xcode Project | `OneNetwork-Mail-2.0.0-ios-xcode-project.zip` | Zero-Mac Safari PWA via Desktop Companion, or build in Xcode |
-| **Verification** | SHA-256 Checksums | `SHA256SUMS.txt` | Verify file integrity before installing |
+| Platform | Architecture / Format | Direct Download / Install Link |
+|---|---|---|
+| **Android** | Signed Release APK (`.apk`) | **[Download Android APK (`OneNetwork-Mail-2.0.0-android.apk`)](https://github.com/OneNetwork-tech/OneNetwork_Mail/releases/download/v2.0.0/OneNetwork-Mail-2.0.0-android.apk)** |
+| **iPhone / iPad (Instant, No Mac)** | HTTPS Mobile App (Safari PWA) | **[Install on iPhone (`onenetwork-tech.github.io/OneNetwork_Mail`)](https://onenetwork-tech.github.io/OneNetwork_Mail/)** *(Open in Safari → Share → Add to Home Screen)* |
+| **iPhone / iPad (Sideload `.ipa`)** | Unsigned iOS `.ipa` (AltStore / SideStore / Sideloadly) | **[Download iOS `.ipa` (`OneNetwork-Mail-2.0.0-ios-unsigned.ipa`)](https://github.com/OneNetwork-tech/OneNetwork_Mail/releases/download/v2.0.0/OneNetwork-Mail-2.0.0-ios-unsigned.ipa)** · [Xcode Project `.zip`](https://github.com/OneNetwork-tech/OneNetwork_Mail/releases/download/v2.0.0/OneNetwork-Mail-2.0.0-ios-xcode-project.zip) |
+| **Windows 10 / 11** | 64-bit NSIS Installer (`.exe`) | **[Download Windows Installer (`OneNetwork.Mail.Setup.2.0.0.exe`)](https://github.com/OneNetwork-tech/OneNetwork_Mail/releases/download/v2.0.0/OneNetwork.Mail.Setup.2.0.0.exe)** |
+| **Ubuntu / Debian Linux** | 64-bit System Package (`.deb`) *(Recommended)* | **[Download Ubuntu `.deb` (`onenetwork-mail_2.0.0_amd64.deb`)](https://github.com/OneNetwork-tech/OneNetwork_Mail/releases/download/v2.0.0/onenetwork-mail_2.0.0_amd64.deb)** · [`install-ubuntu.sh`](https://github.com/OneNetwork-tech/OneNetwork_Mail/releases/download/v2.0.0/install-ubuntu.sh) |
+| **Ubuntu / Linux (Portable)** | 64-bit AppImage (`.AppImage`) | **[Download Linux AppImage (`OneNetwork.Mail-2.0.0.AppImage`)](https://github.com/OneNetwork-tech/OneNetwork_Mail/releases/download/v2.0.0/OneNetwork.Mail-2.0.0.AppImage)** |
+| **MacBook (Apple Silicon)** | M1 / M2 / M3 / M4 (`.zip`) | **[Download macOS Apple Silicon (`.zip`)](https://github.com/OneNetwork-tech/OneNetwork_Mail/releases/download/v2.0.0/OneNetwork.Mail-2.0.0-arm64-mac.zip)** · [`install-macos.sh`](https://github.com/OneNetwork-tech/OneNetwork_Mail/releases/download/v2.0.0/install-macos.sh) |
+| **MacBook (Intel)** | Intel x64 (`.zip`) | **[Download macOS Intel (`.zip`)](https://github.com/OneNetwork-tech/OneNetwork_Mail/releases/download/v2.0.0/OneNetwork.Mail-2.0.0-mac.zip)** |
+| **Verification** | SHA-256 Checksums | **[Download `SHA256SUMS.txt`](https://github.com/OneNetwork-tech/OneNetwork_Mail/releases/download/v2.0.0/SHA256SUMS.txt)** |
 
 ---
 
@@ -58,12 +59,18 @@ chmod +x "OneNetwork Mail-2.0.0.AppImage"
 2. Run `chmod +x install-macos.sh && ./install-macos.sh` (automatically installs `OneNetwork Mail.app` into `/Applications` and clears the unsigned-download Gatekeeper quarantine attribute), or unzip manually and **Control-click → Open** on first launch.
 
 ### Android (`.apk`)
-1. Copy `OneNetwork-Mail-2.0.0-android.apk` to your Android phone and tap it in the **Files** app (or over USB: `adb install -r OneNetwork-Mail-2.0.0-android.apk`).
-2. Works immediately in **Standalone Mode**, or pair with **OneNetwork Mail Desktop** (**Settings → Mobile Companion**) over Wi-Fi / Tailscale VPN to sync all desktop email & calendar accounts.
+1. Tap the direct download link on your Android phone: **[OneNetwork-Mail-2.0.0-android.apk](https://github.com/OneNetwork-tech/OneNetwork_Mail/releases/download/v2.0.0/OneNetwork-Mail-2.0.0-android.apk)**.
+2. Open the downloaded file and tap **Install** (allow "Install unknown apps" once if prompted; or install over USB with `adb install -r OneNetwork-Mail-2.0.0-android.apk`).
+3. Works immediately in **Standalone Mode**, or pair with **OneNetwork Mail Desktop** (**Settings → Mobile Companion**) over Wi-Fi / Tailscale VPN to sync all desktop email & calendar accounts.
 
-### iPhone (iOS)
-- **Instant Zero-Mac Install (PWA):** On your Windows, MacBook, or Ubuntu desktop app, open **Settings → Mobile Companion** → **Start Mobile Companion**. Open the displayed URL in iPhone **Safari** → tap **Share → Add to Home Screen**.
-- **Native Xcode Build:** Download `OneNetwork-Mail-2.0.0-ios-xcode-project.zip`, unzip on a Mac, open `ios/App/App.xcodeproj` in Xcode, select your Apple ID/Team, and install to your iPhone or archive an `.ipa`.
+### iPhone / iPad (iOS)
+- **Option 1 — Instant Direct Install on Any iPhone (No Mac, No Xcode, No Fee):**
+  1. Open **[https://onenetwork-tech.github.io/OneNetwork_Mail/](https://onenetwork-tech.github.io/OneNetwork_Mail/)** in **Safari** on your iPhone.
+  2. Tap the **Share** button (square with up arrow) → **Add to Home Screen** → **Add**.
+  3. Launch **OneNetwork Mail** from your Home Screen (full-screen native-feel app with offline caching). Pair with Desktop anytime under **Settings**.
+- **Option 2 — Direct `.ipa` Sideload (AltStore / SideStore / Sideloadly):**
+  - Download **[OneNetwork-Mail-2.0.0-ios-unsigned.ipa](https://github.com/OneNetwork-tech/OneNetwork_Mail/releases/download/v2.0.0/OneNetwork-Mail-2.0.0-ios-unsigned.ipa)** directly from GitHub Releases and install it via **AltStore**, **SideStore**, or **Sideloadly** *(Apple blocks stock Safari from installing raw `.ipa` files directly without the App Store or a sideloading tool)*.
+- **Option 3 — Native Xcode Build:** Download **[OneNetwork-Mail-2.0.0-ios-xcode-project.zip](https://github.com/OneNetwork-tech/OneNetwork_Mail/releases/download/v2.0.0/OneNetwork-Mail-2.0.0-ios-xcode-project.zip)**, unzip on a Mac, open `ios/App/App.xcodeproj`, and run on your iPhone.
 
 ---
 
