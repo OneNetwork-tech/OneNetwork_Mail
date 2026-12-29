@@ -1716,7 +1716,7 @@ export function SettingsView(): React.ReactElement {
               type="url"
               value={updateFeedUrl}
               onChange={(e) => setUpdateFeedUrl(e.target.value)}
-              placeholder="https://api.github.com/repos/owner/onenetwork-mail/releases/latest"
+              placeholder="https://api.github.com/repos/OneNetwork-tech/OneNetwork_Mail/releases/latest"
               className="h-9 w-full rounded-lg border px-3"
               style={{ backgroundColor: 'var(--bg-app)' }}
             />

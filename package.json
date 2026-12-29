@@ -3,7 +3,14 @@
   "version": "2.0.0",
   "description": "OneNetwork Mail — Unified Multi-Account Email & Calendar Desktop App",
   "license": "MIT",
-  "homepage": "https://github.com/onenetwork-tech/onenetwork-mail",
+  "homepage": "https://github.com/OneNetwork-tech/OneNetwork_Mail#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/OneNetwork-tech/OneNetwork_Mail.git"
+  },
+  "bugs": {
+    "url": "https://github.com/OneNetwork-tech/OneNetwork_Mail/issues"
+  },
   "main": "./out/main/index.js",
   "author": {
     "name": "Salman Yahya — OneNetwork Tech (Sweden)",
